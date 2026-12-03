@@ -16,6 +16,7 @@ export interface CodeSelection {
   to: number;
   ca?: number;
   cb?: number;
+  excerpt?: string;
   startOffset?: number;
   endOffset?: number;
 }
@@ -24,6 +25,7 @@ interface Press {
   file: DiffFile;
   from: number;
   origin: number;
+  cell: HTMLElement | null;
   to: number;
   px: number;
   py: number;
@@ -47,7 +49,7 @@ export function useCodeSelection(
     last: number,
     start: number,
     end: number,
-  ) => void,
+  ) => string | undefined,
   { editorOpen, reviewMode }: { editorOpen: boolean; reviewMode: boolean },
 ) {
   const [selection, setSelection] = useState<CodeSelection | null>(null);
@@ -152,6 +154,7 @@ export function useCodeSelection(
         id: event.pointerId,
         file,
         origin: index,
+        cell: cell && !event.shiftKey ? cell : null,
         from: extended ? previous!.from : index,
         to: index,
         px: event.clientX,
@@ -196,14 +199,17 @@ export function useCodeSelection(
         const first = endpoint(range.startContainer, range.startOffset);
         const last = endpoint(range.endContainer, range.endOffset);
         if (!latest.current.reviewMode) {
-          if (first && last)
-            latest.current.refine(
+          if (first && last) {
+            const excerpt = latest.current.refine(
               current.file,
               first.index,
               last.index,
               first.offset,
               last.offset,
             );
+            if (excerpt && current.previous)
+              setSelection({ ...current.previous, excerpt });
+          }
           return;
         }
         if (first && last)
@@ -227,12 +233,29 @@ export function useCodeSelection(
         from: current.from,
         to: current.to,
       };
-      const comment = makeComment(current.file, next.from, next.to);
+      let characters;
+      if (
+        current.cell &&
+        current.from === current.to &&
+        selected?.rangeCount &&
+        !selected.isCollapsed
+      ) {
+        const range = selected.getRangeAt(0);
+        const ca = offsetAt(
+          current.cell,
+          range.startContainer,
+          range.startOffset,
+        );
+        const cb = offsetAt(current.cell, range.endContainer, range.endOffset);
+        if (ca != null && cb != null && cb > ca) characters = { ca, cb };
+      }
+      const comment = makeComment(current.file, next.from, next.to, characters);
       window.getSelection()?.removeAllRanges();
       const accepted = latest.current.reviewMode
         ? true
         : latest.current.submit(comment);
-      if (accepted !== false) setSelection(next);
+      if (accepted !== false)
+        setSelection({ ...next, excerpt: comment.snippet });
       else setSelection(current.previous);
     }
     function copy(event: ClipboardEvent) {
@@ -271,7 +294,7 @@ export function useCodeSelection(
             ),
           )
           .join("\n");
-        event.clipboardData.setData("text/plain", text);
+        event.clipboardData.setData("text/plain", active.excerpt ?? text);
         event.preventDefault();
         return;
       }

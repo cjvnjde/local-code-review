@@ -205,6 +205,7 @@ export function DiffView({
             label: refined.label,
           },
         });
+        return refined.snippet;
       },
       {
         editorOpen: !!draft,

@@ -1930,12 +1930,12 @@ test("line, range and character gestures keep comments inline and protect draft 
     .locator('button[title="src/app.ts"]')
     .click();
   await expect(code).toBeInViewport();
-  // The outer line stays anchored when a second drag selects a word.
+  // The first word drag opens a line comment with the word already marked.
   const from = await codePoint(code, 10),
     to = await codePoint(code, 15);
   await dragCode(page, from, to);
-  await expectCopied("  return 'hello world';");
-  await dragCode(page, from, to);
+  await expect(input).toBeFocused();
+  await expect.poll(lineBackground).not.toBe(unselectedBackground);
   await expectCopied("hello");
 
   await page
@@ -1970,7 +1970,7 @@ test("line, range and character gestures keep comments inline and protect draft 
     "hello",
   );
   await dragCode(page, await codePoint(code, 11), await codePoint(code, 14));
-  await expectCopied("  return 'hello world';");
+  await expectCopied("ell");
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   // Reverse multiline drag on adjacent rows in the continuous diff.
   await page

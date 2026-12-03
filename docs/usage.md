@@ -102,7 +102,7 @@ File headers, comments, and the rest of the review stay fixed horizontally.
 
 Hover over code to highlight a commentable row and show its gutter controls.
 By default, click code to comment on a line, drag across lines to comment on a
-range, or drag within a line to comment on that whole line. Press Ctrl+C or Cmd+C to copy the selected code.
+range, or drag over words within one line to open a line comment with those words marked. Press Ctrl+C or Cmd+C to copy the selected code.
 With the comment open, drag again inside its lines to mark the exact excerpt for the agent. The saved Markdown includes both the excerpt and the surrounding diff. The excerpt can start and end partway through different lines.
 Hold Shift to adjust the draft's range.
 
