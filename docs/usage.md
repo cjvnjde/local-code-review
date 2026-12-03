@@ -102,8 +102,8 @@ File headers, comments, and the rest of the review stay fixed horizontally.
 
 Hover over code to highlight a commentable row and show its gutter controls.
 By default, click code to comment on a line, drag across lines to comment on a
-range, or drag within a line to comment on specific characters. Press Ctrl+C or Cmd+C to copy the selected code.
-While a draft is open, ordinary code drags also select text for copying.
+range, or drag within a line to comment on that whole line. Press Ctrl+C or Cmd+C to copy the selected code.
+With the comment open, drag again to copy exact characters within or across lines while keeping the comment anchored to the original lines.
 Hold Shift to adjust the draft's range.
 
 Turn on **Settings → Reading and editing → Select code before commenting** to select text by

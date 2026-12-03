@@ -6,7 +6,6 @@ import {
   type RefObject,
 } from "react";
 import type { DiffFile, ReviewComment } from "../../../shared/review-types.ts";
-import { atStart, charRange } from "./drag.ts";
 import { makeComment } from "./model.ts";
 import { itemKey } from "./reading-model.ts";
 
@@ -26,14 +25,8 @@ interface Press {
   from: number;
   origin: number;
   to: number;
-  x: number;
-  y: number;
   px: number;
   py: number;
-  cell: HTMLElement | null;
-  off: number | null;
-  extended: boolean;
-  wandered: boolean;
   native: boolean;
   previous: CodeSelection | null;
 }
@@ -44,36 +37,6 @@ function offsetAt(cell: HTMLElement, node: Node, offset: number) {
   range.setEnd(node, offset);
   return range.toString().length;
 }
-function caretAt(cell: HTMLElement, x: number, y: number) {
-  const documentWithCaret = document as Document & {
-    caretPositionFromPoint?: (
-      x: number,
-      y: number,
-    ) => { offsetNode: Node; offset: number } | null;
-    caretRangeFromPoint?: (x: number, y: number) => Range | null;
-  };
-  const caret = documentWithCaret.caretPositionFromPoint?.(x, y);
-  if (caret) return offsetAt(cell, caret.offsetNode, caret.offset);
-  const range = documentWithCaret.caretRangeFromPoint?.(x, y);
-  return range ? offsetAt(cell, range.startContainer, range.startOffset) : null;
-}
-function nativeRange(press: Press) {
-  const selected = window.getSelection();
-  if (
-    !press.cell ||
-    !selected ||
-    selected.isCollapsed ||
-    selected.rangeCount !== 1
-  )
-    return null;
-  const range = selected.getRangeAt(0);
-  const from = offsetAt(press.cell, range.startContainer, range.startOffset),
-    to = offsetAt(press.cell, range.endContainer, range.endOffset);
-  return from == null || to == null
-    ? null
-    : { startOffset: from, endOffset: to };
-}
-
 export function useCodeSelection(
   pane: RefObject<HTMLDivElement | null>,
   files: DiffFile[],
@@ -111,7 +74,6 @@ export function useCodeSelection(
       if (current.file.rows[index]?.t === "hunk") return;
       current.to = index;
       if (index !== current.origin) {
-        current.wandered = true;
         root!.dataset.selectingRows = "true";
         window.getSelection()?.removeAllRanges();
       }
@@ -178,14 +140,8 @@ export function useCodeSelection(
         origin: index,
         from: extended ? previous!.from : index,
         to: index,
-        x: event.clientX,
-        y: event.clientY,
         px: event.clientX,
         py: event.clientY,
-        cell,
-        off: cell ? caretAt(cell, event.clientX, event.clientY) : null,
-        extended,
-        wandered: false,
         native,
         previous,
       };
@@ -241,46 +197,14 @@ export function useCodeSelection(
         else setSelection(null);
         return;
       }
-      // A plain click keeps the existing comment/focus behavior.
-      const offsets =
-        !current.extended && !current.wandered ? nativeRange(current) : null;
-      let chars = offsets
-        ? charRange(
-            current.file.rows[current.origin]!.text,
-            offsets.startOffset,
-            offsets.endOffset,
-          )
-        : null;
-      if (
-        current.wandered &&
-        current.to === current.origin &&
-        current.cell &&
-        current.off != null &&
-        !atStart(event.clientX, event.clientY, current.x, current.y)
-      ) {
-        const end = caretAt(current.cell, event.clientX, event.clientY);
-        if (end != null)
-          chars = charRange(
-            current.file.rows[current.origin]!.text,
-            current.off,
-            end,
-          );
-      }
       const next = {
         path: current.file.path,
         hash: current.file.hash,
         from: current.from,
         to: current.to,
-        ...offsets,
-        ...(chars ? { ca: chars.a, cb: chars.b } : {}),
       };
-      const comment = makeComment(
-        current.file,
-        next.from,
-        next.to,
-        chars ? { ca: chars.a, cb: chars.b } : undefined,
-      );
-      if (chars || current.wandered) window.getSelection()?.removeAllRanges();
+      const comment = makeComment(current.file, next.from, next.to);
+      window.getSelection()?.removeAllRanges();
       const accepted = latest.current.reviewMode
         ? true
         : latest.current.submit(comment);
