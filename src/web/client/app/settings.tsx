@@ -98,15 +98,15 @@ export function Settings({
                 ui.update({ reviewMode: event.target.checked })
               }
             />
-            Review mode
+            Select code before commenting
           </label>
           <p
             id="review-mode-gestures"
             className="text-xs text-muted-foreground"
           >
             {ui.settings.reviewMode
-              ? "Drag to select code for copying. Hold Alt (Option on Mac) and click or drag to add a note."
-              : "Click or drag code to add a note. Hold Alt (Option on Mac) and drag to select text for copying."}
+              ? "Drag to select code for copying. Click the + beside the selection to add a note."
+              : "Click or drag code to add a note. Use the usual copy shortcut to copy the selected code."}
           </p>
         </div>
         {(

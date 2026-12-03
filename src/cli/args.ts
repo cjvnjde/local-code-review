@@ -141,7 +141,7 @@ Options:
   --port <number>            Starting port (default: 7777; 0 picks a free port)
   --out <directory>          Review output directory (default: .review)
   --context <lines>          Surrounding diff lines (default: 5)
-  --review-mode              Drag code to select text, Alt-drag to add a note
+  --review-mode              Drag code to select text, click + to add a note
   --no-review-mode           Drag code to add a note, Alt-drag to select text
   --tree-sitter              Prefer installed Tree-sitter grammars (default)
   --no-tree-sitter           Use bundled highlight.js only

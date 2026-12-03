@@ -102,14 +102,13 @@ File headers, comments, and the rest of the review stay fixed horizontally.
 
 Hover over code to highlight a commentable row and show its gutter controls.
 By default, click code to comment on a line, drag across lines to comment on a
-range, or drag within a line to comment on specific characters. Hold Alt
-(Option on Mac) and drag to select text for copying with Ctrl+C or Cmd+C.
+range, or drag within a line to comment on specific characters. Press Ctrl+C or Cmd+C to copy the selected code.
 While a draft is open, ordinary code drags also select text for copying.
 Hold Shift to adjust the draft's range.
 
-Turn on **Settings → Reading and editing → Review mode** to select text by
-default. Hold Alt and click or drag code to add a note or adjust its range.
-In either mode you can click a line number to comment and Shift-click another
+Turn on **Settings → Reading and editing → Select code before commenting** to select text by
+default. Click + beside the selection to add a note. Drag again to narrow the selection before commenting.
+Use the line numbers to select whole lines and Shift-click another
 line number to extend the range.
 
 The checkbox saves your preference as `ui.reviewMode`. Start with

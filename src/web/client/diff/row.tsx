@@ -24,6 +24,8 @@ export function CodeRow({
   expanding,
   notes,
   commented,
+  selectionEnd,
+  onAdd,
   onSelect,
   onExpand,
   onRead,
@@ -41,6 +43,8 @@ export function CodeRow({
   expanding: boolean;
   notes: number;
   commented: boolean;
+  selectionEnd: boolean;
+  onAdd: () => void;
   onSelect: (extend: boolean) => void;
   onExpand: (direction: string) => void;
   onRead: () => void;
@@ -128,8 +132,8 @@ export function CodeRow({
           <div
             style={{
               width: settings.lineNumbers
-                ? "calc(var(--old-line-width) + var(--new-line-width) + 2 * var(--gutter-control-width))"
-                : "calc(2 * var(--gutter-control-width))",
+                ? "calc(var(--old-line-width) + var(--new-line-width) + var(--gutter-control-width))"
+                : "calc(var(--gutter-control-width))",
             }}
             className="flex min-w-10 shrink-0 flex-col bg-muted/70"
           >
@@ -187,9 +191,14 @@ export function CodeRow({
         <>
           <div
             className={cn(
-              "flex shrink-0 self-stretch items-start",
+              "relative flex shrink-0 self-stretch items-start",
               !settings.lineNumbers &&
                 "sticky right-0 z-10 order-last -ml-16 w-16 rounded bg-popover shadow-sm opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+              !settings.lineNumbers &&
+                selected &&
+                selectionEnd &&
+                settings.reviewMode &&
+                "opacity-100",
             )}
           >
             <button
@@ -235,24 +244,23 @@ export function CodeRow({
                 <Bookmark className="size-3 opacity-35" />
               )}
             </button>
-            <span className="flex h-[26px] w-[var(--gutter-control-width)] shrink-0 items-center justify-center">
-              {notes > 0 ? (
-                <button
-                  data-row-action
-                  className="flex size-5 items-center justify-center text-primary"
-                  aria-label={`Read ${notes} notes on line ${row.n ?? row.o}`}
-                  title={`Read ${notes} notes`}
-                  onClick={onRead}
-                >
-                  <MessageSquare className="size-3.5" />
-                </button>
-              ) : (
-                <Plus
-                  aria-hidden="true"
-                  className="pointer-events-none size-3.5 text-primary opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                />
+            <button
+              data-row-action
+              type="button"
+              aria-label={`Add comment on selection at line ${row.n ?? row.o}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onAdd}
+              className={cn(
+                "absolute top-0.5 z-20 flex size-5 items-center justify-center rounded bg-primary text-primary-foreground opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
+                settings.lineNumbers ? "left-full" : "right-full",
+                selected &&
+                  selectionEnd &&
+                  settings.reviewMode &&
+                  "pointer-events-auto opacity-100",
               )}
-            </span>
+            >
+              <Plus className="size-4" />
+            </button>
           </div>
           <span
             aria-hidden="true"
@@ -280,6 +288,16 @@ export function CodeRow({
               }
             />
           </span>
+          {notes > 0 && (
+            <button
+              data-row-action
+              className="absolute right-0 top-0 z-10 flex size-5 items-center justify-center rounded bg-popover text-primary"
+              aria-label={`Read ${notes} notes on line ${row.n ?? row.o}`}
+              onClick={onRead}
+            >
+              <MessageSquare className="size-3.5" />
+            </button>
+          )}
         </>
       )}
     </div>

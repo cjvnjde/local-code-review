@@ -17,6 +17,8 @@ export interface CodeSelection {
   to: number;
   ca?: number;
   cb?: number;
+  startOffset?: number;
+  endOffset?: number;
 }
 interface Press {
   id: number;
@@ -69,7 +71,7 @@ function nativeRange(press: Press) {
     to = offsetAt(press.cell, range.endContainer, range.endOffset);
   return from == null || to == null
     ? null
-    : charRange(press.file.rows[press.origin]!.text, from, to);
+    : { startOffset: from, endOffset: to };
 }
 
 export function useCodeSelection(
@@ -153,18 +155,17 @@ export function useCodeSelection(
       if (!row || !root?.contains(row)) return;
       const cell = event.target.closest<HTMLElement>("[data-code-cell]");
       const { reviewMode, editorOpen } = latest.current;
-      const selectingText = reviewMode ? !!cell && !event.altKey : event.altKey;
-      if (selectingText) return;
+      if (!reviewMode && event.altKey) return;
       const file = latest.current.files.find(
         (file) => file.path === row.dataset.filePath,
       );
       const index = Number(row.dataset.rowIndex);
       if (!file || file.rows[index]?.t === "hunk") return;
       // Normal mode also allows plain text drags while a draft is open.
-      const native = !!cell && editorOpen && !event.shiftKey && !reviewMode;
+      const native = !!cell && !event.shiftKey && (reviewMode || editorOpen);
       if (!cell) event.preventDefault();
       // A note gesture over previously copied text needs a fresh character range.
-      else if (!native) window.getSelection()?.removeAllRanges();
+      else if (!native || reviewMode) window.getSelection()?.removeAllRanges();
       const previous = latest.current.selection;
       const extended = !!(
         event.shiftKey &&
@@ -209,10 +210,47 @@ export function useCodeSelection(
         return;
       }
       const selected = window.getSelection();
-      if (current.native && selected && !selected.isCollapsed) return;
+      if (current.native && selected && !selected.isCollapsed) {
+        if (!latest.current.reviewMode) return;
+        const range = selected.getRangeAt(0);
+        const endpoint = (node: Node, offset: number) => {
+          const cell = (
+            node instanceof Element ? node : node.parentElement
+          )?.closest<HTMLElement>("[data-code-cell]");
+          const row = cell?.closest<HTMLElement>("[data-row-index]");
+          if (!cell || row?.dataset.filePath !== current.file.path) return null;
+          return {
+            index: Number(row.dataset.rowIndex),
+            offset: offsetAt(cell, node, offset)!,
+          };
+        };
+        const first = endpoint(range.startContainer, range.startOffset);
+        const last = endpoint(range.endContainer, range.endOffset);
+        if (first && last)
+          setSelection({
+            path: current.file.path,
+            hash: current.file.hash,
+            from: first.index,
+            to: last.index,
+            startOffset: first.offset,
+            endOffset: last.offset,
+            ...(first.index === last.index
+              ? { ca: first.offset, cb: last.offset }
+              : {}),
+          });
+        else setSelection(null);
+        return;
+      }
       // A plain click keeps the existing comment/focus behavior.
-      let chars =
+      const offsets =
         !current.extended && !current.wandered ? nativeRange(current) : null;
+      let chars = offsets
+        ? charRange(
+            current.file.rows[current.origin]!.text,
+            offsets.startOffset,
+            offsets.endOffset,
+          )
+        : null;
       if (
         current.wandered &&
         current.to === current.origin &&
@@ -233,6 +271,7 @@ export function useCodeSelection(
         hash: current.file.hash,
         from: current.from,
         to: current.to,
+        ...offsets,
         ...(chars ? { ca: chars.a, cb: chars.b } : {}),
       };
       const comment = makeComment(
@@ -242,12 +281,52 @@ export function useCodeSelection(
         chars ? { ca: chars.a, cb: chars.b } : undefined,
       );
       if (chars || current.wandered) window.getSelection()?.removeAllRanges();
-      const accepted = latest.current.submit(comment);
+      const accepted = latest.current.reviewMode
+        ? true
+        : latest.current.submit(comment);
       if (accepted !== false) setSelection(next);
       else setSelection(current.previous);
     }
     function copy(event: ClipboardEvent) {
       const selected = window.getSelection();
+      const target = event.target instanceof Element ? event.target : null;
+      const editor = target?.closest("[data-review-editor]");
+      const field = target?.closest("input,textarea,[contenteditable]");
+      const active = latest.current.selection;
+      if (
+        active &&
+        event.clipboardData &&
+        (!selected || selected.isCollapsed) &&
+        (target === document.body || root?.contains(target)) &&
+        (!field ||
+          (editor &&
+            field instanceof HTMLTextAreaElement &&
+            field.selectionStart === field.selectionEnd))
+      ) {
+        const file = latest.current.files.find(
+          (file) => file.path === active.path && file.hash === active.hash,
+        );
+        if (!file) return;
+        const rows = file.rows
+          .slice(
+            Math.min(active.from, active.to),
+            Math.max(active.from, active.to) + 1,
+          )
+          .filter((row) => row.t !== "hunk");
+        const text = rows
+          .map((row, i) =>
+            row.text.slice(
+              i === 0 ? (active.startOffset ?? active.ca) : 0,
+              i === rows.length - 1
+                ? (active.endOffset ?? active.cb)
+                : undefined,
+            ),
+          )
+          .join("\n");
+        event.clipboardData.setData("text/plain", text);
+        event.preventDefault();
+        return;
+      }
       if (
         !event.clipboardData ||
         !selected ||
@@ -285,7 +364,7 @@ export function useCodeSelection(
     }
     const cancel = () => release();
     root.addEventListener("pointerdown", down);
-    root.addEventListener("copy", copy);
+    document.addEventListener("copy", copy);
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", release);
     document.addEventListener("pointercancel", cancel);
@@ -293,7 +372,7 @@ export function useCodeSelection(
     return () => {
       cancelAnimationFrame(frame);
       root.removeEventListener("pointerdown", down);
-      root.removeEventListener("copy", copy);
+      document.removeEventListener("copy", copy);
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", release);
       document.removeEventListener("pointercancel", cancel);
@@ -305,6 +384,34 @@ export function useCodeSelection(
     selection,
     pressed,
     clearSelection,
+    commentOnSelection: (file: DiffFile, index: number) => {
+      const active = selection;
+      if (
+        active &&
+        active.hash === file.hash &&
+        active.path === file.path &&
+        index >= Math.min(active.from, active.to) &&
+        index <= Math.max(active.from, active.to)
+      ) {
+        return submit(
+          makeComment(
+            file,
+            active.from,
+            active.to,
+            active.ca != null && active.cb != null
+              ? { ca: active.ca, cb: active.cb }
+              : undefined,
+          ),
+        );
+      }
+      if (submit(makeComment(file, index)) !== false)
+        setSelection({
+          path: file.path,
+          hash: file.hash,
+          from: index,
+          to: index,
+        });
+    },
     select: (file: DiffFile, index: number, extend: boolean) => {
       const previous = latest.current.selection;
       const from =

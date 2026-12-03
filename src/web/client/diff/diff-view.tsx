@@ -160,7 +160,7 @@ export function DiffView({
         "--gutter-control-width": "1.25rem",
         "--diff-marker-width": "1rem",
         "--code-inset": settings.lineNumbers
-          ? "calc(var(--old-line-width) + var(--new-line-width) + 2 * var(--gutter-control-width) + var(--diff-marker-width))"
+          ? "calc(var(--old-line-width) + var(--new-line-width) + var(--gutter-control-width) + var(--diff-marker-width))"
           : "var(--diff-marker-width)",
       } as CSSProperties);
     }
@@ -176,12 +176,11 @@ export function DiffView({
   const [error, setError] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
   const fileScroll = useRef(new Map<string, FileScroll>());
-  const { selection, pressed, select, clearSelection } = useCodeSelection(
-    scroll,
-    prepared,
-    onComment,
-    { editorOpen: !!draft, reviewMode: settings.reviewMode },
-  );
+  const { selection, pressed, select, commentOnSelection, clearSelection } =
+    useCodeSelection(scroll, prepared, onComment, {
+      editorOpen: !!draft,
+      reviewMode: settings.reviewMode,
+    });
   const anchor = useRef<ReadingAnchor | null>(null);
   const pendingJump = useRef<{
     path: string;
@@ -931,6 +930,8 @@ export function DiffView({
                 : undefined
             }
             pressing={pressed === itemKey(entry.path, String(entry.row))}
+            selectionEnd={selection?.to === entry.row}
+            onAdd={() => commentOnSelection(entry.file, entry.row)}
             onSelect={(extend) => select(entry.file, entry.row, extend)}
             bookmarked={bookmarks.includes(
               bmKey(entry.path, rowKey(entry.file.rows[entry.row]!)),

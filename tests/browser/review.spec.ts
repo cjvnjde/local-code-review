@@ -1643,7 +1643,7 @@ test("adding an offscreen editor and saving a note never navigates away from the
   ).toMatchObject({ file: "untracked.ts" });
 });
 
-test("review mode copies code by default and uses Alt to target notes", async ({
+test("review mode copies code by default and uses the plus button to target notes", async ({
   page,
 }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -1654,7 +1654,7 @@ test("review mode copies code by default and uses Alt to target notes", async ({
   });
   const settings = page.getByRole("dialog", { name: "Settings" });
   const mode = settings.getByRole("checkbox", {
-    name: "Review mode",
+    name: "Select code before commenting",
     exact: true,
   });
   await settingsButton.click();
@@ -1697,8 +1697,13 @@ test("review mode copies code by default and uses Alt to target notes", async ({
     page,
     await codePoint(cell(3), 13),
     await codePoint(cell(3), 18),
-    true,
   );
+  await rows
+    .getByRole("button", {
+      name: "Add comment on selection at line 3",
+      exact: true,
+    })
+    .click();
   await expect(editor.getByText("· 3:14-18", { exact: true })).toBeVisible();
   await input.fill("Keep this draft");
   await cell(2).click();
@@ -1708,8 +1713,13 @@ test("review mode copies code by default and uses Alt to target notes", async ({
     page,
     await codePoint(cell(3), 18),
     await codePoint(cell(2), 13),
-    true,
   );
+  await rows
+    .getByRole("button", {
+      name: "Add comment on selection at line 3",
+      exact: true,
+    })
+    .click();
   await expect(editor.getByText("· 2-3", { exact: true })).toBeVisible();
   await expect(input).toHaveValue("Keep this draft");
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1856,6 +1866,13 @@ test("code selections copy to the clipboard while an open note keeps its text an
 test("line, range and character gestures keep comments inline and protect draft text", async ({
   page,
 }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  async function expectCopied(code: string) {
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(code);
+  }
   await page.goto(url);
   const pane = page.getByRole("region", { name: "Code diff" });
   const editor = page.locator("[data-review-editor]");
@@ -1889,6 +1906,7 @@ test("line, range and character gestures keep comments inline and protect draft 
   const input = editor.getByRole("textbox", { name: "Note text" });
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("");
+  await expectCopied("  return 'hello world';");
   await expect(
     pane.locator('[data-diff-kind="editor"] [data-inline-note-width]'),
   ).toHaveCSS("background-color", unselectedBackground);
@@ -1917,6 +1935,7 @@ test("line, range and character gestures keep comments inline and protect draft 
   const from = await codePoint(code, 10),
     to = await codePoint(code, 15);
   await dragCode(page, from, to);
+  await expectCopied("hello");
 
   await page
     .getByRole("textbox", { name: "Note text" })
@@ -1976,6 +1995,9 @@ test("line, range and character gestures keep comments inline and protect draft 
   await page.mouse.down();
   await page.mouse.move(start!.x + 10, start!.y + 10, { steps: 10 });
   await page.mouse.up();
+  await expectCopied(
+    "export const item1 = 1;\nexport const item2 = 2;\nexport const item3 = 3;",
+  );
   const numberMetrics = await last.evaluate((button) => {
     const column = button.querySelectorAll("span")[1]!;
     const text = document.createRange();
