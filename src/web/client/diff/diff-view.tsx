@@ -923,11 +923,26 @@ export function DiffView({
               })}
             characters={
               selection?.path === entry.path &&
-              selection.from === entry.row &&
-              selection.to === entry.row &&
-              selection.ca != null
-                ? { ca: selection.ca, cb: selection.cb! }
-                : undefined
+              selection.hash === entry.file.hash &&
+              selection.startOffset != null &&
+              selection.endOffset != null &&
+              (entry.row === selection.from || entry.row === selection.to)
+                ? {
+                    ca:
+                      entry.row === Math.min(selection.from, selection.to)
+                        ? selection.startOffset
+                        : 0,
+                    cb:
+                      entry.row === Math.max(selection.from, selection.to)
+                        ? selection.endOffset
+                        : entry.file.rows[entry.row]!.text.length,
+                  }
+                : selection?.path === entry.path &&
+                    selection.from === entry.row &&
+                    selection.to === entry.row &&
+                    selection.ca != null
+                  ? { ca: selection.ca, cb: selection.cb! }
+                  : undefined
             }
             pressing={pressed === itemKey(entry.path, String(entry.row))}
             selectionEnd={selection?.to === entry.row}

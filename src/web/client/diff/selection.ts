@@ -165,7 +165,7 @@ export function useCodeSelection(
       const native = !!cell && !event.shiftKey && (reviewMode || editorOpen);
       if (!cell) event.preventDefault();
       // A note gesture over previously copied text needs a fresh character range.
-      else if (!native || reviewMode) window.getSelection()?.removeAllRanges();
+      else window.getSelection()?.removeAllRanges();
       const previous = latest.current.selection;
       const extended = !!(
         event.shiftKey &&
@@ -242,7 +242,7 @@ export function useCodeSelection(
         return;
       }
       // A plain click keeps the existing comment/focus behavior.
-      const offsets =
+      let offsets =
         !current.extended && !current.wandered ? nativeRange(current) : null;
       let chars = offsets
         ? charRange(
@@ -265,6 +265,29 @@ export function useCodeSelection(
             current.off,
             end,
           );
+      }
+      if (
+        current.cell &&
+        current.off != null &&
+        !current.extended &&
+        current.origin !== current.to
+      ) {
+        const endCell = document
+          .elementFromPoint(event.clientX, event.clientY)
+          ?.closest<HTMLElement>("[data-code-cell]");
+        const endRow = endCell?.closest<HTMLElement>("[data-row-index]");
+        if (
+          endCell &&
+          endRow?.dataset.filePath === current.file.path &&
+          Number(endRow.dataset.rowIndex) === current.to
+        ) {
+          const end = caretAt(endCell, event.clientX, event.clientY);
+          if (end != null)
+            offsets =
+              current.origin < current.to
+                ? { startOffset: current.off, endOffset: end }
+                : { startOffset: end, endOffset: current.off };
+        }
       }
       const next = {
         path: current.file.path,
@@ -297,7 +320,7 @@ export function useCodeSelection(
         active &&
         event.clipboardData &&
         (!selected || selected.isCollapsed) &&
-        (target === document.body || root?.contains(target)) &&
+        (target === document.body || root?.contains(target) || editor) &&
         (!field ||
           (editor &&
             field instanceof HTMLTextAreaElement &&
@@ -362,6 +385,34 @@ export function useCodeSelection(
       );
       event.preventDefault();
     }
+    function copyShortcut(event: KeyboardEvent) {
+      if (
+        (!event.ctrlKey && !event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        (event.key.toLowerCase() !== "c" && event.code !== "KeyC")
+      )
+        return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const editor = target.closest("[data-review-editor]");
+      if (
+        !editor &&
+        !(
+          latest.current.selection &&
+          (root?.contains(target) || target === document.body)
+        )
+      )
+        return;
+      // Dispatch the browser's synchronous copy action for either modifier, including
+      // Ctrl+C on macOS. Text fields retain their native selected-text behavior.
+      if (document.execCommand("copy")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+    document.addEventListener("keydown", copyShortcut, true);
     const cancel = () => release();
     root.addEventListener("pointerdown", down);
     document.addEventListener("copy", copy);
@@ -371,6 +422,7 @@ export function useCodeSelection(
     window.addEventListener("blur", cancel);
     return () => {
       cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", copyShortcut, true);
       root.removeEventListener("pointerdown", down);
       document.removeEventListener("copy", copy);
       document.removeEventListener("pointermove", move);

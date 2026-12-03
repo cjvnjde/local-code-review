@@ -757,10 +757,12 @@ export function Composer({
                 }
                 if (
                   (event.metaKey || event.ctrlKey) &&
-                  ["KeyB", "KeyI"].includes(event.code)
+                  !event.altKey &&
+                  !event.shiftKey &&
+                  ["b", "i"].includes(event.key.toLowerCase())
                 ) {
                   event.preventDefault();
-                  wrap(event.code === "KeyB" ? "**" : "_");
+                  wrap(event.key.toLowerCase() === "b" ? "**" : "_");
                   return;
                 }
                 if (

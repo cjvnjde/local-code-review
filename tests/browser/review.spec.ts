@@ -1812,7 +1812,7 @@ test("code selections copy to the clipboard while an open note keeps its text an
   await input.press("ControlOrMeta+v");
   await expect(input).toHaveValue("Copied into my note: hello");
   await input.selectText();
-  await input.press("ControlOrMeta+c");
+  await input.press("Control+c");
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
     .toBe("Copied into my note: hello");
@@ -1868,7 +1868,7 @@ test("line, range and character gestures keep comments inline and protect draft 
 }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   async function expectCopied(code: string) {
-    await page.keyboard.press("ControlOrMeta+c");
+    await page.keyboard.press("Control+c");
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toBe(code);
@@ -1985,6 +1985,16 @@ test("line, range and character gestures keep comments inline and protect draft 
     name: "Comment on line 4",
     exact: true,
   });
+  const textCell = (line: number) =>
+    rows.locator(`[data-row-key="n${line}"] [data-code-cell]`);
+  await dragCode(
+    page,
+    await codePoint(textCell(4), 18),
+    await codePoint(textCell(2), 13),
+  );
+  await expect(input).toBeFocused();
+  await expectCopied("item1 = 1;\nexport const item2 = 2;\nexport const item3");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   const rangeBackground = await rows
     .locator('[data-row-key="n3"]')
     .evaluate((row) => getComputedStyle(row).backgroundColor);
