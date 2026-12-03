@@ -1993,6 +1993,14 @@ test("line, range and character gestures keep comments inline and protect draft 
     await codePoint(textCell(2), 13),
   );
   await expect(input).toBeFocused();
+  await expectCopied(
+    "export const item1 = 1;\nexport const item2 = 2;\nexport const item3 = 3;",
+  );
+  await dragCode(
+    page,
+    await codePoint(textCell(2), 13),
+    await codePoint(textCell(4), 18),
+  );
   await expectCopied("item1 = 1;\nexport const item2 = 2;\nexport const item3");
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   const rangeBackground = await rows

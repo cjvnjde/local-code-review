@@ -242,7 +242,7 @@ export function useCodeSelection(
         return;
       }
       // A plain click keeps the existing comment/focus behavior.
-      let offsets =
+      const offsets =
         !current.extended && !current.wandered ? nativeRange(current) : null;
       let chars = offsets
         ? charRange(
@@ -265,29 +265,6 @@ export function useCodeSelection(
             current.off,
             end,
           );
-      }
-      if (
-        current.cell &&
-        current.off != null &&
-        !current.extended &&
-        current.origin !== current.to
-      ) {
-        const endCell = document
-          .elementFromPoint(event.clientX, event.clientY)
-          ?.closest<HTMLElement>("[data-code-cell]");
-        const endRow = endCell?.closest<HTMLElement>("[data-row-index]");
-        if (
-          endCell &&
-          endRow?.dataset.filePath === current.file.path &&
-          Number(endRow.dataset.rowIndex) === current.to
-        ) {
-          const end = caretAt(endCell, event.clientX, event.clientY);
-          if (end != null)
-            offsets =
-              current.origin < current.to
-                ? { startOffset: current.off, endOffset: end }
-                : { startOffset: end, endOffset: current.off };
-        }
       }
       const next = {
         path: current.file.path,
