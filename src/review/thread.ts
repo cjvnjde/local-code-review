@@ -103,6 +103,7 @@ const TRIAGE =
 const MESSAGE =
   /^\*\*(Reviewer|Agent)\*\*\s*(?:<!--\s*lcr:m\s*([^>]*?)\s*-->\s*)?$/i;
 const STATUS = /^\s*status\s*:\s*(.+?)\s*$/i;
+const EXCERPT = /^Selected excerpt \(characters (\d+)-(\d+)\):$/;
 const SNIPPET = /^Applies to this part of the line only:\s*(.+?)\s*$/;
 const OLD_SIDE = /\s*\(line numbers before the change\)\s*$/;
 const WHOLE_FILE = /\s*\(whole file\)\s*$/;
@@ -186,6 +187,7 @@ function dangerous(line: string): boolean {
     /^-{3,}\s*$/.test(line) ||
     STATUS.test(line) ||
     MESSAGE.test(line) ||
+    EXCERPT.test(line) ||
     SNIPPET.test(line) ||
     FROM.test(line) ||
     TRIAGE.test(line) ||
@@ -589,6 +591,18 @@ function readOpening(note: ReviewNote, lines: string[]): void {
       body.push(line);
       continue;
     }
+    const excerpt = EXCERPT.exec(line);
+    const fence = lines[at + 1];
+    if (excerpt && !note.snippet && fence && /^`{3,}$/.test(fence)) {
+      const end = lines.indexOf(fence, at + 2);
+      if (end >= 0) {
+        note.snippet = lines.slice(at + 2, end).join("\n");
+        note.ca = Number(excerpt[1]) - 1;
+        note.cb = Number(excerpt[2]);
+        at = end;
+        continue;
+      }
+    }
     const snippet = SNIPPET.exec(line);
     if (snippet && note.snippet == null) {
       note.snippet = readInlineCode(snippet[1] as string);
@@ -829,7 +843,21 @@ export function renderNote(note: ReviewNote): string[] {
     const fence = fenceFor(note.code);
     out.push(`${fence}diff`, note.code, fence, "");
   }
-  if (note.snippet) {
+  if (
+    note.snippet &&
+    note.code?.includes("\n") &&
+    note.ca != null &&
+    note.cb != null
+  ) {
+    const fence = fenceFor(note.snippet);
+    out.push(
+      `Selected excerpt (characters ${note.ca + 1}-${note.cb}):`,
+      fence,
+      note.snippet,
+      fence,
+      "",
+    );
+  } else if (note.snippet) {
     out.push(
       `Applies to this part of the line only: ${inlineCode(note.snippet)}`,
       "",

@@ -2,7 +2,6 @@ import type {
   DiffFile,
   DiffRow,
   ReviewComment,
-  ReviewNote,
 } from "../../../shared/review-types.ts";
 import { mintNoteId } from "../../../shared/note-id.ts";
 
@@ -57,11 +56,16 @@ export function makeComment(
     side: newNumbers.length ? "new" : "old",
     label:
       (start === end ? String(start) : `${start}-${end}`) +
-      (characters ? `:${characters.ca + 1}-${characters.cb}` : ""),
+      (characters && rows.length === 1
+        ? `:${characters.ca + 1}-${characters.cb}`
+        : ""),
     ...(characters
       ? {
           ...characters,
-          snippet: rows[0]!.text.slice(characters.ca, characters.cb),
+          snippet: rows
+            .map((row) => row.text)
+            .join("\n")
+            .slice(characters.ca, characters.cb),
         }
       : {}),
     code: rows
@@ -72,6 +76,25 @@ export function makeComment(
       .join("\n"),
   };
 }
+export function excerptOffsets(
+  file: DiffFile,
+  from: number,
+  first: number,
+  last: number,
+  start: number,
+  end: number,
+) {
+  let offset = 0,
+    ca = start;
+  for (let i = from; i <= last; i++) {
+    if (i === first) ca = offset + start;
+    if (i === last) break;
+    const row = file.rows[i]!;
+    if (row.t !== "hunk") offset += row.text.length + 1;
+  }
+  return { ca, cb: offset + end };
+}
+
 export function suggestionBlock(code: string) {
   const rows = code.split("\n");
   const next = rows.filter((line) => !line.startsWith("-"));
@@ -89,8 +112,11 @@ export interface Placement {
   to: number;
   kind: "exact" | "moved";
 }
-export function placeNote(file: DiffFile, note: ReviewNote): Placement | null {
-  if (note.file !== file.path || note.scope) return null;
+export function placeNote(
+  file: DiffFile,
+  note: Pick<ReviewComment, "id" | "file" | "scope" | "code" | "side">,
+): Placement | null {
+  if (!note.id || note.file !== file.path || note.scope) return null;
   const [a, b] = note.id.slice(file.path.length + 1).split("|");
   const from = file.rows.findIndex((r) => r.t !== "hunk" && rowKey(r) === a);
   const to = file.rows.findIndex((r) => r.t !== "hunk" && rowKey(r) === b);

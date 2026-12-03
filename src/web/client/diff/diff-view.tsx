@@ -1,6 +1,5 @@
 import { useUi } from "../app/ui-preferences.tsx";
 import { bmKey } from "../navigation/bookmarks.ts";
-import { rowKey } from "./model.ts";
 import { wordDiff } from "./word-diff.ts";
 import { useCodeSelection } from "./selection.ts";
 import {
@@ -30,7 +29,7 @@ import type {
 import { request } from "../app/api.ts";
 import { NoteCard } from "../notes/note-card.tsx";
 import { Composer, type Draft } from "../notes/composer.tsx";
-import { makeComment, placeNote } from "./model.ts";
+import { excerptOffsets, makeComment, placeNote, rowKey } from "./model.ts";
 import { gapOf, insertContext, markTails, expandRange } from "./gaps.ts";
 import { FileHeader } from "./file-header.tsx";
 import { FileMedia } from "./media.tsx";
@@ -177,10 +176,41 @@ export function DiffView({
   const scroll = useRef<HTMLDivElement>(null);
   const fileScroll = useRef(new Map<string, FileScroll>());
   const { selection, pressed, select, commentOnSelection, clearSelection } =
-    useCodeSelection(scroll, prepared, onComment, {
-      editorOpen: !!draft,
-      reviewMode: settings.reviewMode,
-    });
+    useCodeSelection(
+      scroll,
+      prepared,
+      onComment,
+      (file, first, last, start, end) => {
+        if (
+          draft?.kind !== "note" ||
+          draft.editing ||
+          draft.comment.file !== file.path
+        )
+          return;
+        const place = placeNote(file, draft.comment);
+        if (!place || first < place.from || last > place.to) return;
+        const refined = makeComment(
+          file,
+          place.from,
+          place.to,
+          excerptOffsets(file, place.from, first, last, start, end),
+        );
+        onChangeDraft({
+          ...draft,
+          comment: {
+            ...draft.comment,
+            ca: refined.ca,
+            cb: refined.cb,
+            snippet: refined.snippet,
+            label: refined.label,
+          },
+        });
+      },
+      {
+        editorOpen: !!draft,
+        reviewMode: settings.reviewMode,
+      },
+    );
   const anchor = useRef<ReadingAnchor | null>(null);
   const pendingJump = useRef<{
     path: string;
@@ -656,7 +686,16 @@ export function DiffView({
     () => new Map(prepared.map((file) => [file.path, wordDiff(file)])),
     [prepared],
   );
-  const { notesAt, commentedRows } = useMemo(() => {
+  const {
+    id: markId,
+    file: markFile,
+    side: markSide,
+    code: markCode,
+    snippet: markText,
+    ca: markStart,
+    cb: markEnd,
+  } = draft?.kind === "note" ? draft.comment : {};
+  const { notesAt, commentedRows, marksAt } = useMemo(() => {
     const notesAt = new Map<string, ReviewNote[]>();
     const commentedRows = new Set<string>();
     for (const file of prepared)
@@ -672,8 +711,61 @@ export function DiffView({
               commentedRows.add(itemKey(file.path, String(row)));
         }
       }
-    return { notesAt, commentedRows };
-  }, [prepared, notes]);
+    const marksAt = new Map<string, { ca: number; cb: number }[]>();
+    const marked =
+      markText && markFile
+        ? [
+            ...notes,
+            {
+              id: markId,
+              file: markFile,
+              side: markSide,
+              code: markCode,
+              snippet: markText,
+              ca: markStart,
+              cb: markEnd,
+            },
+          ]
+        : notes;
+    for (const note of marked) {
+      if (!note.snippet || note.ca == null || note.cb == null) continue;
+      const file = prepared.find((f) => f.path === note.file);
+      const place = file && placeNote(file, note);
+      if (!file || !place) continue;
+      const rows = file.rows.slice(place.from, place.to + 1);
+      const text = rows
+        .filter((row) => row.t !== "hunk")
+        .map((row) => row.text)
+        .join("\n");
+      let start = note.ca;
+      if (text.slice(start, note.cb) !== note.snippet) {
+        start = text.indexOf(note.snippet);
+        if (start < 0 || text.indexOf(note.snippet, start + 1) >= 0) continue;
+      }
+      let offset = 0;
+      rows.forEach((row, i) => {
+        if (row.t === "hunk") return;
+        const ca = Math.max(0, start - offset),
+          cb = Math.min(row.text.length, start + note.snippet!.length - offset);
+        if (cb > ca) {
+          const key = itemKey(file.path, String(place.from + i));
+          marksAt.set(key, [...(marksAt.get(key) ?? []), { ca, cb }]);
+        }
+        offset += row.text.length + 1;
+      });
+    }
+    return { notesAt, commentedRows, marksAt };
+  }, [
+    prepared,
+    notes,
+    markId,
+    markFile,
+    markSide,
+    markCode,
+    markText,
+    markStart,
+    markEnd,
+  ]);
   const headerByPath = useMemo(
     () => new Map(headers.map((index) => [items[index]!.path, index])),
     [headers, items],
@@ -908,19 +1000,7 @@ export function DiffView({
             commented={commentedRows.has(
               itemKey(entry.path, String(entry.row)),
             )}
-            noteCharacters={notesAt
-              .get(itemKey(entry.path, String(entry.row)))
-              ?.flatMap((note) => {
-                if (note.ca == null || note.cb == null || !note.snippet)
-                  return [];
-                const text = entry.file.rows[entry.row]!.text;
-                if (text.slice(note.ca, note.cb) === note.snippet)
-                  return [{ ca: note.ca, cb: note.cb }];
-                const at = text.indexOf(note.snippet);
-                return at >= 0 && text.indexOf(note.snippet, at + 1) < 0
-                  ? [{ ca: at, cb: at + note.snippet.length }]
-                  : [];
-              })}
+            noteCharacters={marksAt.get(itemKey(entry.path, String(entry.row)))}
             characters={
               selection?.path === entry.path &&
               selection.hash === entry.file.hash &&

@@ -6,7 +6,7 @@ import {
   type RefObject,
 } from "react";
 import type { DiffFile, ReviewComment } from "../../../shared/review-types.ts";
-import { makeComment } from "./model.ts";
+import { excerptOffsets, makeComment } from "./model.ts";
 import { itemKey } from "./reading-model.ts";
 
 export interface CodeSelection {
@@ -41,13 +41,27 @@ export function useCodeSelection(
   pane: RefObject<HTMLDivElement | null>,
   files: DiffFile[],
   submit: (comment: ReviewComment) => boolean | void,
+  refine: (
+    file: DiffFile,
+    first: number,
+    last: number,
+    start: number,
+    end: number,
+  ) => void,
   { editorOpen, reviewMode }: { editorOpen: boolean; reviewMode: boolean },
 ) {
   const [selection, setSelection] = useState<CodeSelection | null>(null);
   const [pressed, setPressed] = useState<string | null>(null);
   const press = useRef<Press | null>(null);
-  const latest = useRef({ files, submit, selection, editorOpen, reviewMode });
-  latest.current = { files, submit, selection, editorOpen, reviewMode };
+  const latest = useRef({
+    files,
+    submit,
+    refine,
+    selection,
+    editorOpen,
+    reviewMode,
+  });
+  latest.current = { files, submit, refine, selection, editorOpen, reviewMode };
   const clearSelection = useCallback(() => setSelection(null), []);
   useEffect(() => {
     const root = pane.current;
@@ -167,7 +181,6 @@ export function useCodeSelection(
       }
       const selected = window.getSelection();
       if (current.native && selected && !selected.isCollapsed) {
-        if (!latest.current.reviewMode) return;
         const range = selected.getRangeAt(0);
         const endpoint = (node: Node, offset: number) => {
           const cell = (
@@ -182,6 +195,17 @@ export function useCodeSelection(
         };
         const first = endpoint(range.startContainer, range.startOffset);
         const last = endpoint(range.endContainer, range.endOffset);
+        if (!latest.current.reviewMode) {
+          if (first && last)
+            latest.current.refine(
+              current.file,
+              first.index,
+              last.index,
+              first.offset,
+              last.offset,
+            );
+          return;
+        }
         if (first && last)
           setSelection({
             path: current.file.path,
@@ -351,8 +375,15 @@ export function useCodeSelection(
             file,
             active.from,
             active.to,
-            active.ca != null && active.cb != null
-              ? { ca: active.ca, cb: active.cb }
+            active.startOffset != null && active.endOffset != null
+              ? excerptOffsets(
+                  file,
+                  active.from,
+                  active.from,
+                  active.to,
+                  active.startOffset,
+                  active.endOffset,
+                )
               : undefined,
           ),
         );

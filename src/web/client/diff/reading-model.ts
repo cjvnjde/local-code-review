@@ -98,15 +98,7 @@ export function diffItems(
     const protectedRows = new Set<number>();
     const draftPlace =
       editor?.file === file.path && !editor.scope
-        ? placeNote(file, {
-            ...editor,
-            id: editor.id!,
-            label: editor.label || "",
-            key: "",
-            status: "pending",
-            detail: "",
-            messages: [],
-          })
+        ? placeNote(file, editor)
         : null;
     if (editor?.file === file.path && editor.scope !== "global" && !draftPlace)
       addEditor(file);

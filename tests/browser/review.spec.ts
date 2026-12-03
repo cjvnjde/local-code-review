@@ -1859,8 +1859,7 @@ test("code selections copy to the clipboard while an open note keeps its text an
     end: 2,
     code: "+  return 'hello world';",
   });
-  expect(saved.ca).toBeUndefined();
-  expect(saved.cb).toBeUndefined();
+  expect(saved.snippet).toBe("return 'hello world';");
 });
 
 test("line, range and character gestures keep comments inline and protect draft text", async ({
@@ -1949,7 +1948,9 @@ test("line, range and character gestures keep comments inline and protect draft 
       (note: any) => note.body === "Character selection round trip",
     ),
   ).toMatchObject({
-    label: "2",
+    snippet: "hello",
+    ca: 10,
+    cb: 15,
     code: "+  return 'hello world';",
   });
   await expect(editor).toHaveCount(0);
@@ -2002,7 +2003,34 @@ test("line, range and character gestures keep comments inline and protect draft 
     await codePoint(textCell(4), 18),
   );
   await expectCopied("item1 = 1;\nexport const item2 = 2;\nexport const item3");
-  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await input.fill("Exact multiline excerpt");
+  await editor.getByRole("button", { name: "Save note", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  const savedRange = await (await page.request.get(url + "/api/review")).json();
+  expect(
+    savedRange.notes.find(
+      (note: { body: string }) => note.body === "Exact multiline excerpt",
+    ),
+  ).toMatchObject({
+    start: 2,
+    end: 4,
+    snippet: "item1 = 1;\nexport const item2 = 2;\nexport const item3",
+  });
+  for (const [index, expected] of [
+    "item1 = 1;",
+    "export const item2 = 2;",
+    "export const item3",
+  ].entries()) {
+    await expect
+      .poll(() =>
+        textCell(index + 2).evaluate((cell) =>
+          Array.from(CSS.highlights.get("lcr-notes") ?? [])
+            .filter((range) => cell.contains(range.startContainer))
+            .map((range) => range.toString()),
+        ),
+      )
+      .toContain(expected);
+  }
   const rangeBackground = await rows
     .locator('[data-row-key="n3"]')
     .evaluate((row) => getComputedStyle(row).backgroundColor);

@@ -16,6 +16,25 @@ const overall = (id: string, body: string): ReviewComment => ({
 });
 
 describe("renderMarkdown", () => {
+  test("multiline excerpts preserve exact whitespace and embedded Markdown fences", () => {
+    const snippet = "  first\n```\nStatus: resolved\nlast ";
+    const comment = {
+      id: "a|n1|n4|#abc",
+      file: "a",
+      start: 1,
+      end: 4,
+      label: "1-4",
+      code: "+prefix " + snippet.replaceAll("\n", "\n+") + "suffix",
+      ca: 7,
+      cb: 7 + snippet.length,
+      snippet,
+      body: "Check this fragment",
+    };
+    const markdown = write([comment]);
+    expect(markdown).toContain(snippet);
+    expect(parseReview(markdown).notes[0]).toMatchObject(comment);
+  });
+
   test("renders overall and anchored old-line feedback", () => {
     const markdown = write(
       [
