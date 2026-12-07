@@ -919,6 +919,38 @@ browserTest(
         ),
       ).toEqual(draggedPosition);
 
+      // A replaced DOM path keeps its pin only while one matching target exists.
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'remount-test';
+        work.style.cssText = 'position:fixed;top:-8px;left:480px';
+        work.innerHTML = '<div><button style="height:40px">Remounted target</button></div>';
+        document.body.append(work);
+        window.savedNotes = [{id:'remount-note',body:'Track the remounted control',web:{before:{
+          mode:'element',url:location.href,selector:'#remount-test > div > button',
+          element:{tag:'button',attributes:{},text:'Remounted target'}
+        },after:[]}}];
+      }`);
+      await mode("element");
+      const remountedPin = `${root}.querySelector('[aria-label="UI note 1: Track the remounted control"]')`;
+      await until(`!!${remountedPin}`);
+      await js(`{
+        const work = document.querySelector('#remount-test');
+        work.innerHTML = '<article><button style="height:40px">Remounted target</button></article>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await settledLayout();
+      expect(await js(`${remountedPin}?.getBoundingClientRect().y`)).toBe(0);
+      await js(`{
+        const work = document.querySelector('#remount-test');
+        work.append(work.firstElementChild.cloneNode(true));
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${remountedPin} === null`);
+      await js(
+        "document.querySelector('#remount-test').remove(); window.savedNotes = [];",
+      );
+
       // An existing positional capture still locates its row. A stable identity
       // deep in a wide list must also retain its target layout evidence.
       const wideList = await js(`(async () => {

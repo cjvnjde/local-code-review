@@ -2,7 +2,6 @@ import { attachRef, readAttachment, saveAttachment } from "../review/attach.ts";
 import { preserveWebContexts, saveWebContext } from "../review/web-context.ts";
 import type { ContextPartInput } from "../review/context.ts";
 import {
-  CONTEXT_MAX_BYTES,
   DEFAULT_CONTEXT_SETTINGS,
   type ContextSettings,
 } from "../shared/context.ts";
@@ -327,65 +326,42 @@ export function createWebReview(options: WebReviewOptions) {
         settings.contextDiagnostics === true,
     };
   }
-  async function fullPagePart(capture: WebCapture): Promise<ContextPartInput> {
+  async function fullPagePart(
+    capture: WebCapture,
+    enabled: boolean,
+    stored: Promise<WebCapture>,
+  ): Promise<ContextPartInput> {
     const part = {
       name: "full-page",
       label: "Full document screenshot",
       type: "image/png",
     };
-    try {
-      const metrics = await send("Page.getLayoutMetrics");
-      const bounds = metrics.cssContentSize;
-      if (
-        !bounds ||
-        !Number.isFinite(bounds.width) ||
-        !Number.isFinite(bounds.height) ||
-        bounds.width <= 0 ||
-        bounds.height <= 0
-      )
-        throw new Error("The browser did not report document bounds.");
-      const dpr = capture.viewport.dpr;
-      const scale = Math.min(
-        1,
-        8192 / (Math.max(bounds.width, bounds.height) * dpr),
-        Math.sqrt(16_000_000 / (bounds.width * bounds.height * dpr * dpr)),
-      );
-      if (scale < 0.05)
-        throw new Error(
-          "Document extent exceeds the bounded full-page screenshot limit.",
-        );
-      const image = await send("Page.captureScreenshot", {
-        format: "png",
-        fromSurface: true,
-        captureBeyondViewport: true,
-        clip: {
-          x: bounds.x,
-          y: bounds.y,
-          width: bounds.width,
-          height: bounds.height,
-          scale,
-        },
-      });
-      if (
-        typeof image.data !== "string" ||
-        image.data.length > Math.ceil(CONTEXT_MAX_BYTES / 3) * 4
-      )
-        throw new Error("Full-page PNG exceeds the 12 MiB limit.");
-      const bytes = Buffer.from(image.data, "base64");
-      if (bytes.length > CONTEXT_MAX_BYTES)
-        throw new Error("Full-page PNG exceeds the 12 MiB limit.");
-      const name = await saveAttachment(
-        options.repoRoot,
-        options.outDir,
-        bytes,
-        "image/png",
-      );
-      if (!name) throw new Error("The full-page PNG could not be saved.");
+    if (!enabled)
       return {
         ...part,
-        attachment: attachRef(name),
-        detail: `Complete document extent ${bounds.width} × ${bounds.height} CSS pixels; screenshot scale ${scale}.`,
+        status: "excluded",
+        detail: "Full-page screenshot was disabled at capture time.",
       };
+    try {
+      const { cssContentSize: bounds, cssLayoutViewport: view } = await send(
+        "Page.getLayoutMetrics",
+      );
+      // Capturing beyond the viewport resizes the live page in Chromium.
+      // Reuse the captured frame if it already contains the whole document.
+      if (
+        !bounds ||
+        !view ||
+        bounds.x < capture.scroll.x ||
+        bounds.y < capture.scroll.y ||
+        bounds.x + bounds.width > capture.scroll.x + view.clientWidth ||
+        bounds.y + bounds.height > capture.scroll.y + view.clientHeight
+      )
+        return {
+          ...part,
+          status: "unavailable",
+          detail: "The document extends beyond the captured viewport.",
+        };
+      return { ...part, attachment: (await stored).page };
     } catch (error) {
       return {
         ...part,
@@ -507,7 +483,10 @@ export function createWebReview(options: WebReviewOptions) {
       ? saveWebContext(options.repoRoot, options.outDir, metadata, extras)
       : metadata;
   }
-  async function screenshot(input: any): Promise<WebCapture> {
+  async function screenshot(
+    input: any,
+    preview?: (area: string) => void,
+  ): Promise<WebCapture> {
     const settings = { ...contextSettings };
     if (input.contextSettings && typeof input.contextSettings === "object") {
       const captured = settingsSnapshot(input.contextSettings);
@@ -554,21 +533,24 @@ export function createWebReview(options: WebReviewOptions) {
           detail: REDACTION_OMISSION,
         }))
       : [];
-    const actual = await evaluate(
-      "({url:location.href,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,x:scrollX,y:scrollY})",
-    );
-    if (
-      actual.url !== clean.url ||
-      actual.width !== clean.viewport.width ||
-      actual.height !== clean.viewport.height ||
-      actual.dpr !== clean.viewport.dpr ||
-      actual.x !== clean.scroll.x ||
-      actual.y !== clean.scroll.y
-    )
-      throw new Error(
-        "The page moved during selection. Select the area again.",
+    async function checkView(expected: WebCapture) {
+      const actual = await evaluate(
+        "({url:location.href,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,x:scrollX,y:scrollY})",
       );
-    if (clean.mode === "point")
+      if (
+        actual.url !== expected.url ||
+        actual.width !== expected.viewport.width ||
+        actual.height !== expected.viewport.height ||
+        actual.dpr !== expected.viewport.dpr ||
+        actual.x !== expected.scroll.x ||
+        actual.y !== expected.scroll.y
+      )
+        throw new Error(
+          "The page moved during capture. Select the area again.",
+        );
+    }
+    if (clean.mode === "point") {
+      await checkView(clean);
       return pointCapture(
         privateCapture(clean, regions),
         settings,
@@ -579,20 +561,18 @@ export function createWebReview(options: WebReviewOptions) {
               ...(await evidenceParts(input, settings)),
             ],
       );
+    }
     let page: { data: string };
-    let fullPage: ContextPartInput | undefined;
     try {
       await api("visible", false);
+      await checkView(clean);
       page = await send("Page.captureScreenshot", {
         format: "png",
         fromSurface: true,
         captureBeyondViewport: false,
       });
-      if (settings.aiContext && settings.contextFullPage && !regions.length)
-        fullPage = await fullPagePart(clean);
+      await checkView(clean);
     } finally {
-      // Only the screenshots need a hidden toolbar. Optional evidence and disk
-      // writes can take seconds, especially in a large repository.
       await api("visible", true).catch(() => {});
     }
     const pageBytes = regions.length
@@ -605,44 +585,44 @@ export function createWebReview(options: WebReviewOptions) {
     // Crop the same captured frame. A second clipped CDP screenshot can temporarily
     // resize the viewport and move responsive content or floating controls.
     const areaBytes = cropScreenshot(pageBytes, clean.viewport, clean.rect);
-    const extras: ContextPartInput[] = settings.aiContext
-      ? regions.length
-        ? privacyParts
-        : [
-            ...(await fullPageSources(browser?.cdp ?? null, sessionId, {
-              enabled: settings.contextFullPage,
-              private: false,
-              point: false,
-            })),
-            htmlPart(input, settings),
-            ...(await evidenceParts(input, settings)),
-            fullPage ?? {
-              name: "full-page",
-              label: "Full document screenshot",
-              type: "image/png",
-              status: "excluded",
-              detail: "Full-page screenshot was disabled at capture time.",
-            },
-          ]
-      : [];
-    const after = await evaluate(
-      "({url:location.href,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,x:scrollX,y:scrollY})",
-    );
-    if (JSON.stringify(actual) !== JSON.stringify(after))
-      throw new Error("The page moved while capturing. Select the area again.");
-    const [pageName, areaName] = await Promise.all([
+    const stored = Promise.all([
       saveAttachment(options.repoRoot, options.outDir, pageBytes, "image/png"),
       saveAttachment(options.repoRoot, options.outDir, areaBytes, "image/png"),
+    ]).then(([pageName, areaName]) => {
+      if (!pageName || !areaName)
+        throw new Error("Could not save screenshots.");
+      const capture = {
+        ...privateCapture(clean, regions),
+        page: attachRef(pageName),
+        area: attachRef(areaName),
+      };
+      preview?.(capture.area);
+      return capture;
+    });
+    if (!settings.aiContext) return stored;
+    if (regions.length)
+      return saveWebContext(
+        options.repoRoot,
+        options.outDir,
+        await stored,
+        privacyParts,
+      );
+    const [capture, sources, evidence, fullPage] = await Promise.all([
+      stored,
+      fullPageSources(browser?.cdp ?? null, sessionId, {
+        enabled: settings.contextFullPage,
+        private: false,
+        point: false,
+      }),
+      evidenceParts(input, settings),
+      fullPagePart(clean, settings.contextFullPage, stored),
     ]);
-    if (!pageName || !areaName) throw new Error("Could not save screenshots.");
-    const capture: WebCapture = {
-      ...privateCapture(clean, regions),
-      page: attachRef(pageName),
-      area: attachRef(areaName),
-    };
-    return settings.aiContext
-      ? saveWebContext(options.repoRoot, options.outDir, capture, extras)
-      : capture;
+    return saveWebContext(options.repoRoot, options.outDir, capture, [
+      ...sources,
+      htmlPart(input, settings),
+      ...evidence,
+      fullPage,
+    ]);
   }
   async function captureAfterNote(id: string) {
     const note = (await options.session.read()).notes.find(
@@ -662,7 +642,11 @@ export function createWebReview(options: WebReviewOptions) {
       reply: true as const,
     };
   }
-  async function action(name: string, payload: any) {
+  async function action(
+    name: string,
+    payload: any,
+    preview?: (area: string) => void,
+  ) {
     if (name === "context-settings") return { ...contextSettings };
     if (name === "page-status") return { theme };
     if (name === "notes")
@@ -790,7 +774,10 @@ export function createWebReview(options: WebReviewOptions) {
       const draft = hasDraft ? drafts.get(payload.draftId)! : null;
       if (draft && (draft.additional?.length ?? 0) >= 100)
         throw new Error("This note already has 100 additional selections.");
-      const capture = await screenshot(payload.capture);
+      const capture = await screenshot(
+        payload.capture,
+        hasDraft || hasNote ? undefined : preview,
+      );
       if (hasDraft) {
         const web: WebReview = draft ?? { before: capture, after: [] };
         if (draft) (web.additional ??= []).push(capture);
@@ -1057,7 +1044,21 @@ export function createWebReview(options: WebReviewOptions) {
               try {
                 result = {
                   ok: true,
-                  value: await action(message.action, message.payload || {}),
+                  value: await action(
+                    message.action,
+                    message.payload || {},
+                    (area) => {
+                      if (
+                        context !== contextId ||
+                        attachedSession !== sessionId
+                      )
+                        return;
+                      void evaluate(
+                        `globalThis[${JSON.stringify(key)}]?.preview(${message.seq},${JSON.stringify(area)})`,
+                        context,
+                      ).catch(() => {});
+                    },
+                  ),
                 };
               } catch (error) {
                 result = {

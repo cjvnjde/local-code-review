@@ -263,7 +263,8 @@ export function Settings({
         <p className="text-xs text-muted-foreground">
           Context is saved locally and read by AI only when needed. Selected
           HTML excludes form values and hidden content. Full-page HTML/CSS/JS
-          preserves raw page source and may include secrets or hidden data.
+          preserves raw page source and may include secrets or hidden data. The
+          full-page image is available when the document fits in the viewport.
           Privacy regions omit full-page context.
         </p>
         {(

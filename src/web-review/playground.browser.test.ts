@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PNG } from "pngjs";
 import { startWebPlayground } from "../../scripts/web-playground.ts";
 import { Cdp, type CdpCommand, type CdpParams } from "../browser/cdp.ts";
 import { browserEndpoint } from "../browser/existing-browser.ts";
 import { runGit } from "../git/commands.ts";
+import { readContext } from "../review/context.ts";
 import type { WebCapture } from "../shared/web-review.ts";
 
 test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
@@ -202,6 +204,76 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
       await mode("example");
       expect(await js(`${a}.querySelector('iframe').src`)).toBe(frameUrl);
       expect(await js(`${example}.inert`)).toBe(false);
+
+      await js(`{
+        const fixture = document.createElement('section');
+        fixture.style.cssText = 'height:2400px;position:relative';
+        fixture.innerHTML = '<div id="nested-scroll" style="position:absolute;top:1000px;left:540px;width:180px;height:180px;overflow:auto"><div style="height:900px;position:relative"><button id="scrolled-target" style="position:absolute;top:500px;left:0;width:120px;height:48px;background:rgb(20,140,90);border:0">Scrolled target</button></div></div>';
+        document.body.append(fixture);
+      }`);
+      await mode("review");
+      const scrolledTarget = "document.querySelector('#scrolled-target')";
+      const selectedScroll = await js(`{
+        ${scrolledTarget}.scrollIntoView({block:'center',behavior:'instant'});
+        window.captureScrolls = [];
+        window.captureResizes = [];
+        addEventListener('scroll', () => captureScrolls.push(scrollY));
+        addEventListener('resize', () => captureResizes.push([innerWidth,innerHeight]));
+        const api = window[window.__lcr_page_review__], resolve = api.resolve;
+        api.resolve = (seq, result) => {
+          if (result.value?.capture?.element?.attributes?.id !== 'scrolled-target') {
+            resolve(seq, result);
+            return;
+          }
+          api.resolve = resolve;
+          window.finishScrolledCapture = () => resolve(seq, result);
+        };
+        scrollY;
+      }`);
+      expect(selectedScroll).toBeGreaterThan(0);
+      const nestedScroll = "document.querySelector('#nested-scroll').scrollTop";
+      const selectedNestedScroll = await js(nestedScroll);
+      expect(selectedNestedScroll).toBeGreaterThan(0);
+      const scrolledBounds = await bounds(scrolledTarget);
+      await click(scrolledTarget);
+      const preview = `${b}.querySelector('img[alt="Captured selection"]')`;
+      await until(`${preview}?.naturalWidth > 0 && !${preview}.hidden`);
+      expect(await js(`${b}.querySelector('iframe') === null`)).toBe(true);
+      await until("typeof finishScrolledCapture === 'function'");
+      await js("finishScrolledCapture()");
+      const scrolledCapture = await capture();
+      expect(scrolledCapture.rect).toEqual(scrolledBounds);
+      expect(scrolledCapture.scroll.y).toBe(selectedScroll);
+      expect(await js("scrollY")).toBe(selectedScroll);
+      expect(await js(nestedScroll)).toBe(selectedNestedScroll);
+      expect(await js("captureScrolls.every(y => y === scrollY)")).toBe(true);
+      expect(await js("captureResizes")).toEqual([]);
+      const scrolledContext = await readContext(
+        repoRoot,
+        ".review/playground/feedback",
+        scrolledCapture.context!.id,
+      );
+      expect(
+        scrolledContext?.parts.find((part) => part.name === "full-page")
+          ?.status,
+      ).toBe("unavailable");
+      expect(
+        scrolledContext?.parts.find((part) => part.name === "full-page-html")
+          ?.status,
+      ).toBe("available");
+      const png = PNG.sync.read(
+        await readFile(
+          path.join(
+            repoRoot,
+            ".review/playground/feedback",
+            scrolledCapture.area!,
+          ),
+        ),
+      );
+      expect([
+        ...png.data.subarray((png.width + 4) * 4, (png.width + 5) * 4),
+      ]).toEqual([20, 140, 90, 255]);
+      await closeReviewer();
 
       // The playground opens the diff in its own tab; keep the example's unsaved draft intact.
       const showcaseTarget = (

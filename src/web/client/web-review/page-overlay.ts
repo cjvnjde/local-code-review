@@ -1,4 +1,5 @@
 import type { Theme } from "../../../shared/themes.ts";
+import type { WebCapture } from "../../../shared/web-review.ts";
 
 /** Runs in the reviewed page. Keep this function self-contained: its compiled source is injected by CDP. */
 export function installPageReview(config: {
@@ -76,6 +77,7 @@ export function installPageReview(config: {
       resolve: (v: any) => void;
       reject: (e: Error) => void;
       timer: ReturnType<typeof setTimeout>;
+      preview?: (area: string) => void;
     }
   >();
   let sequence = 0,
@@ -208,6 +210,7 @@ export function installPageReview(config: {
     .selected{position:fixed;pointer-events:none;border:2px solid var(--accent);background:var(--sel);border-radius:var(--radius-sm)}
     .selection-tools{pointer-events:auto;position:fixed;bottom:var(--space-4);left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;padding:var(--space-2);border:0;border-radius:var(--radius-md);background:var(--panel2);box-shadow:0 4px 24px #0005;max-width:calc(100vw - var(--space-3)*2)}[data-write]{background:var(--accent);color:var(--crust)}[data-write]:hover{background:var(--accent);color:var(--crust)}
     .error{color:#f38ba8;white-space:pre-wrap}
+    .capture-preview{align-self:center;max-width:calc(100% - 2 * var(--space-4));max-height:50%;object-fit:contain}
     .capture-prompt{pointer-events:auto;position:fixed;top:72px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:var(--space-2);max-width:calc(100vw - 24px);padding:var(--space-2) var(--space-3);background:var(--panel2);border:1px solid var(--accent);border-radius:var(--radius-md);box-shadow:0 4px 24px #0005}.capture-prompt[hidden]{display:none}
     .notifications{position:fixed;right:var(--space-4);bottom:var(--space-4);z-index:3;display:flex;flex-direction:column;gap:var(--space-2);width:360px;max-width:calc(100vw - var(--space-4)*2);pointer-events:none}.notification{pointer-events:auto;display:flex;gap:var(--space-2);padding:var(--space-3);border:1px solid var(--edge);border-radius:var(--radius-md);background:var(--panel);color:var(--ink);box-shadow:0 4px 24px #0005;overflow-wrap:anywhere}.notification div{flex:1;min-width:0}.notification p{margin:0}.notification p+p{margin-top:var(--space-1);color:var(--ink-dim)}.notification button{align-self:start;flex:none}
     @media(max-width:600px){.selection-tools{bottom:72px}.launcher{font-size:12px}}
@@ -500,7 +503,11 @@ export function installPageReview(config: {
     positionLauncher();
     if (value && mode === "browse") void refresh().catch(error);
   }
-  function rpc(action: string, payload: any = {}): Promise<any> {
+  function rpc(
+    action: string,
+    payload: any = {},
+    preview?: (area: string) => void,
+  ): Promise<any> {
     if (disposed)
       return Promise.reject(new Error("The review connection closed."));
     const seq = ++sequence;
@@ -509,7 +516,7 @@ export function installPageReview(config: {
         if (pending.delete(seq))
           reject(new Error("lcr did not respond. Check the review server."));
       }, 30000);
-      pending.set(seq, { resolve, reject, timer });
+      pending.set(seq, { resolve, reject, timer, preview });
       win[config.binding](JSON.stringify({ seq, action, payload }));
     });
   }
@@ -686,6 +693,14 @@ export function installPageReview(config: {
       width: Math.max(1, Math.min(innerWidth, r.x + r.width) - x),
       height: Math.max(1, Math.min(innerHeight, r.y + r.height) - y),
     };
+  }
+  function outsideViewport(r: CaptureRect) {
+    return (
+      r.x + r.width <= 0 ||
+      r.y + r.height <= 0 ||
+      r.x >= innerWidth ||
+      r.y >= innerHeight
+    );
   }
   function paint(r: any, label = "") {
     outline.style.cssText =
@@ -1729,13 +1744,7 @@ export function installPageReview(config: {
   function selectionCapture(elements: Element[], kind: string) {
     const captures = elements.map((el) => {
       const r = el.getBoundingClientRect();
-      if (
-        !el.isConnected ||
-        r.bottom <= 0 ||
-        r.right <= 0 ||
-        r.top >= innerHeight ||
-        r.left >= innerWidth
-      )
+      if (!el.isConnected || outsideViewport(r))
         throw new Error(
           "Bring all selected elements into view before writing the note.",
         );
@@ -1873,7 +1882,11 @@ export function installPageReview(config: {
     e.preventDefault();
     e.stopImmediatePropagation();
   }
-  function showFrame(kind: "draft" | "note", token: string) {
+  function showFrame(
+    kind: "draft" | "note",
+    token: string,
+    preview?: HTMLImageElement,
+  ) {
     content.textContent = "";
     activeToken = token;
     frameKind = kind;
@@ -1894,6 +1907,7 @@ export function installPageReview(config: {
     status.className = "status";
     status.textContent = "Loading review editor…";
     content.append(status);
+    if (preview) content.append(preview);
     const editor = document.createElement("iframe");
     frame = editor;
     editor.title =
@@ -1904,11 +1918,15 @@ export function installPageReview(config: {
     editor.src =
       config.reviewUrl + "/?ui-" + kind + "=" + encodeURIComponent(token);
     editor.onload = () => {
-      if (frame === editor) status.remove();
+      if (frame === editor) {
+        status.remove();
+        preview?.remove();
+      }
     };
     editor.onerror = () => {
       if (frame === editor) {
         status.remove();
+        preview?.remove();
         error(
           new Error(
             "The review editor could not load. Open Review to continue.",
@@ -2005,7 +2023,9 @@ export function installPageReview(config: {
     const generation = panelGeneration;
     const status = document.createElement("p");
     status.className = "status";
+    status.setAttribute("role", "status");
     status.textContent = "Capturing page and selected area…";
+    let preview: HTMLImageElement | undefined;
     if (!appending) {
       dock.hidden = false;
       $(".head b").textContent = "New web note";
@@ -2016,29 +2036,47 @@ export function installPageReview(config: {
     ($("[data-cancel-capture]") as HTMLButtonElement).disabled = true;
     tellFrame("capturing", { busy: true });
     try {
+      const targets = elements.length ? elements : el ? [el] : [];
       const capture = {
-        ...(elements.length
-          ? selectionCapture(elements, kind)
-          : kind === "area"
-            ? areaCapture(r)
+        ...(kind === "area"
+          ? areaCapture(r)
+          : kind !== "point" && targets.length
+            ? selectionCapture(targets, kind)
             : metadata(el, r, kind)),
         ...(kind === "point" && point ? { point } : {}),
       };
       capturingSelection = capture;
       pins();
       const settings = await currentContextSettings();
-      const result = await rpc("capture", {
-        capture: captureContext(
-          capture,
-          elements.length ? elements : el ? [el] : [],
-          settings,
-        ),
-        ...(appending
-          ? frameKind === "draft"
-            ? { draftId: activeToken }
-            : { id: activeToken, editOriginal: frameEditingOriginal }
-          : {}),
-      });
+      const result = await rpc(
+        "capture",
+        {
+          capture: captureContext(capture, targets, settings),
+          ...(appending
+            ? frameKind === "draft"
+              ? { draftId: activeToken }
+              : { id: activeToken, editOriginal: frameEditingOriginal }
+            : {}),
+        },
+        (area) => {
+          if (appending || generation !== panelGeneration || preview) return;
+          const image = document.createElement("img");
+          image.className = "capture-preview";
+          image.alt = "Captured selection";
+          image.hidden = true;
+          image.onload = () => {
+            if (!image.isConnected) return;
+            image.hidden = false;
+            status.textContent = "Preparing review editor…";
+          };
+          image.src =
+            config.reviewUrl +
+            "/api/attachment?ref=" +
+            encodeURIComponent(area);
+          content.append(image);
+          preview = image;
+        },
+      );
       if (generation !== panelGeneration) {
         if (result.draftId)
           void rpc("discard", { draftId: result.draftId }).catch(() => {});
@@ -2049,12 +2087,13 @@ export function installPageReview(config: {
       else {
         if (typeof result.draftId !== "string" || !result.draftId)
           throw new Error("The page capture did not return a draft.");
-        showFrame("draft", result.draftId);
+        showFrame("draft", result.draftId, preview);
         showEvidence(result.web);
       }
     } catch (e) {
       if (generation !== panelGeneration) return;
       status.remove();
+      preview?.remove();
       minimize(false);
       error(e);
       const retry = document.createElement("button");
@@ -2288,36 +2327,9 @@ export function installPageReview(config: {
         },
       };
     }
-    if (c.element && !c.selector) return null;
-    if (c.selector) {
-      try {
-        const matches = queryCapture(c.selector);
-        if (matches.length !== 1) return null;
-        const el = matches[0] as HTMLElement;
-        if (el.localName !== c.element?.tag) return null;
-        const attr = c.element.attributes;
-        for (const key of ["id", "data-testid", "role", "aria-label", "name"])
-          if (attr[key] && el.getAttribute(key) !== attr[key]) return null;
-        if (
-          !attr.id &&
-          !attr["data-testid"] &&
-          (el.innerText || el.textContent || "").trim().slice(0, 2000) !==
-            c.element.text
-        )
-          return null;
-        const bounds = el.getBoundingClientRect();
-        return {
-          el,
-          rect: {
-            x: bounds.x,
-            y: bounds.y,
-            width: bounds.width,
-            height: bounds.height,
-          },
-        };
-      } catch {
-        return null;
-      }
+    if (c.selector || c.element) {
+      const el = locateElement(c);
+      return el ? { el, rect: el.getBoundingClientRect() } : null;
     }
     if (innerWidth !== c.viewport.width || innerHeight !== c.viewport.height)
       return null;
@@ -2327,6 +2339,61 @@ export function installPageReview(config: {
       y: c.rect.y + c.scroll.y - scrollY,
     };
     return { el: null, rect: r };
+  }
+  function locateElement({
+    selector,
+    element,
+  }: Pick<WebCapture, "selector" | "element">) {
+    if (!element) return null;
+    const { tag, text, attributes } = element;
+    const keys = ["id", "data-testid", "role", "aria-label", "name"];
+    const match = (el: Element) =>
+      el.localName === tag &&
+      keys.every(
+        (key) => !attributes[key] || el.getAttribute(key) === attributes[key],
+      );
+    const matchText = (el: Element) =>
+      ((el as HTMLElement).innerText || el.textContent || "")
+        .trim()
+        .slice(0, 2000) === text;
+    const stable = attributes.id || attributes["data-testid"];
+    if (selector) {
+      try {
+        const matches = queryCapture(selector);
+        if (
+          matches.length === 1 &&
+          match(matches[0]!) &&
+          (stable || matchText(matches[0]!))
+        )
+          return matches[0]!;
+      } catch {}
+    }
+    // A remount can invalidate the DOM path. Require a unique saved identity.
+    // Role alone and empty text cannot identify a replacement.
+    const named = stable || attributes["aria-label"] || attributes.name;
+    if (!named && !text) return null;
+    const boundary = config.ownerKey ? selector?.indexOf(" >>> ") : undefined;
+    const prefix =
+      selector && boundary !== undefined && boundary >= 0
+        ? selector.slice(0, boundary + 5)
+        : "";
+    try {
+      const identity = keys
+        .filter((key) => attributes[key])
+        .map((key) => `[${key}="${CSS.escape(attributes[key]!)}"]`)
+        .join("");
+      const candidates = queryCapture(prefix + CSS.escape(tag) + identity);
+      if (candidates.length > 200) return null;
+      let found: Element | null = null;
+      for (const candidate of candidates) {
+        if (!named && !matchText(candidate)) continue;
+        if (found) return null;
+        found = candidate;
+      }
+      return found;
+    } catch {
+      return null;
+    }
   }
   function visibleNoteId() {
     return frameKind === "note" && !dock.hidden && !minimized
@@ -2361,8 +2428,8 @@ export function installPageReview(config: {
         "aria-label",
         draft ? label : "UI note " + text + ": " + label.slice(0, 120),
       );
-      b.style.left = r.x + "px";
-      b.style.top = r.y + "px";
+      b.style.left = Math.max(0, r.x) + "px";
+      b.style.top = Math.max(0, r.y) + "px";
       if (centered) b.style.transform = "translate(-50%, -50%)";
       b.onclick = open;
       container.append(b);
@@ -2471,13 +2538,7 @@ export function installPageReview(config: {
     hideTools();
     clearSelections();
     const place = locate(n.web.before);
-    if (
-      place &&
-      (place.rect.x < 0 ||
-        place.rect.y < 0 ||
-        place.rect.x + place.rect.width > innerWidth ||
-        place.rect.y + place.rect.height > innerHeight)
-    ) {
+    if (place && outsideViewport(place.rect)) {
       if (place.el)
         place.el.scrollIntoView({
           block: "nearest",
@@ -3045,6 +3106,9 @@ export function installPageReview(config: {
       if (result.ok) call.resolve(result.value);
       else call.reject(new Error(result.error));
     },
+    preview(seq: number, area: string) {
+      pending.get(seq)?.preview?.(area);
+    },
     privacyState() {
       return { active: redactions.length > 0 };
     },
@@ -3075,16 +3139,16 @@ export function installPageReview(config: {
           "The original element or viewport cannot be matched. Restore the original URL, viewport and page state, or create a new note.",
         );
       const elements = places.map((p: any) => p.el);
-      if (grouped) {
+      if (grouped && places.some((p: any) => outsideViewport(p.rect))) {
         const r = union(places.map((p: any) => p.rect));
         window.scrollBy({
           left: r.x + r.width / 2 - innerWidth / 2,
           top: r.y + r.height / 2 - innerHeight / 2,
           behavior: "instant",
         });
-      } else if (elements[0])
+      } else if (!grouped && elements[0])
         elements[0].scrollIntoView({
-          block: "center",
+          block: "nearest",
           inline: "nearest",
           behavior: "instant",
         });

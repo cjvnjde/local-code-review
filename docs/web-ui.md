@@ -123,6 +123,9 @@ the full lcr page.
 
 **Settings → Capture context** controls on-demand context bundles, selected HTML,
 and full-page screenshots with HTML/CSS/JS sources. These are enabled by default.
+Web captures keep the current viewport and scroll position. The full-page image
+uses the captured viewport when it contains the whole document. On longer or wider
+pages, the viewport image and source parts are still available.
 **Record recent interaction and failure metadata** is separately opt-in and off by default.
 Settings persist in the same user `lcr/config.json` used at startup.
 
