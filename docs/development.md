@@ -165,7 +165,8 @@ and continuous reading. Editor lifecycle rules belong there rather than in a
 separate live-editor skill.
 
 Start with `$orchestrate` for product changes and reviews, checks or QA of this
-checkout. The lead delegates edits to native Codex workers and runs the check job.
+checkout. Run it from a Herdr App terminal. The lead starts interactive Codex
+workers and the check job in their own Herdr terminals.
 Each [role file](../.agents/skills/orchestrate/assets/roles/)
 sets that worker's OpenAI model, reasoning effort and instructions. Edit the role
 file to tune future dispatches. The [job scripts](../.agents/skills/orchestrate/assets/jobs/)

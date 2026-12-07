@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The lead owns this ledger. Codex runs model calls, the shell runs fixed jobs.
+# The lead owns this ledger. Herdr runs interactive Codex workers and shell jobs.
 set -euo pipefail
 SKILL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ROLES="$SKILL/assets/roles"
+. "$SKILL/scripts/herdr.sh"
 NAME_RE='^[a-z0-9][a-z0-9_-]{0,31}$'
 die() { printf 'agents.sh: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'agents.sh: %s\n' "$*" >&2; }
@@ -12,19 +13,19 @@ usage() {
 agents.sh init [--new] | roles | jobs | ls | touched | lanes | history
 agents.sh spawn ROLE NAME TASK|@FILE [--lane L] [--from NAME] [--dry-run]
                [--model M] [--effort E] [--cwd DIR] [--command INSTRUCTION]
-agents.sh bind NAME AGENT_ID
-agents.sh result NAME OUTCOME < report.md
+agents.sh result NAME OUTCOME [SUMMARY] < report.md
 agents.sh send NAME MESSAGE | wait | recheck NAME [finding IDs...]
 agents.sh report NAME [--full] | close NAME... | close --all
 agents.sh job JOB [--name NAME] [--] [args...]
 agents.sh note TEXT... | verify [--no-agent]
-spawn, send, wait and recheck emit arguments for native Codex tools.
+Run init, spawn, job, send, wait, recheck and close from the lead's Herdr terminal.
 EOF
 }
 ctx() {
-  LEAD=${ORCH_RUN_ID:-${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-local}}}
-  [[ $LEAD =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid run ID"
-  ROOT=$(git rev-parse --show-toplevel) || die 'run from the project checkout'
+  local terminal=${HC_TERMINAL_ID:-}
+  LEAD=${ORCH_RUN_ID:-${terminal//\//-}}
+  [[ $LEAD =~ ^[A-Za-z0-9_-]+$ ]] || die 'start in a Herdr App terminal (HC_TERMINAL_ID is unset or invalid)'
+  ROOT=$(git -C "${ORCH_LEAD_ROOT:-$PWD}" rev-parse --show-toplevel) || die 'run from the project checkout'
   ROOT=$(cd "$ROOT" && pwd -P)
   RUN="$ROOT/.orchestrate/$LEAD"
 }
@@ -40,7 +41,7 @@ need_run() {
   ctx
   [[ -s $RUN/start ]] || die 'initialize this run with agents.sh init'
   snapshot_env
-  sync_outcomes
+  if [[ -z ${ORCH_WORKER_NAME:-} ]]; then sync_outcomes; fi
 }
 # fm <file> <key>: a `key: value` line from the frontmatter.
 fm() {
@@ -211,21 +212,17 @@ tree_hash() {
 }
 
 
-status_of() {
-  if [[ -s $RUN/$1.outcome ]]; then printf 'finished'
-  elif [[ $(role_of "$1") == job ]]; then printf 'running'
-  else printf 'working'; fi
-}
 list() {
-  local cur name role runner addr tree
+  local cur all name role runner addr tree
   cur=$(tree_hash)
+  all=$(hc ls --all --json)
   printf '%-18s %-12s %-10s %-12s %-8s %s\n' NAME ROLE STATUS RESULT TREE ADDRESS
   while IFS=$'\t' read -r name role runner addr; do
     tree=-
     if [[ -f $RUN/$name.mark ]]; then
       if [[ $(cat "$RUN/$name.mark") == "$cur" ]]; then tree=current; else tree=stale; fi
     fi
-    printf '%-18s %-12s %-10s %-12s %-8s %s\n' "$name" "$role" "$(status_of "$name")" "$(result_of "$name")" "$tree" "$addr"
+    printf '%-18s %-12s %-10s %-12s %-8s %s\n' "$name" "$role" "$(terminal_status "$name" "$addr" "$all")" "$(result_of "$name")" "$tree" "$addr"
   done <"$RUN/children.tsv"
 }
 show() {
@@ -253,7 +250,11 @@ show() {
 
 cmd_init() {
   ctx
+  [[ -z ${ORCH_WORKER_NAME:-} ]] || die 'workers cannot initialize a run'
+  local parent
+  parent=$(hc get "${HC_TERMINAL_ID:?start in a Herdr App terminal}" --json | jq -er '.address')
   if [[ ${1:-} == --new && -d $RUN ]]; then
+    if [[ -s $RUN/start && -n $(startval parent) ]]; then require_lead; fi
     if [[ -s $RUN/children.tsv ]]; then die "this run still has children; close them first (agents.sh close --all)"; fi
     mv "$RUN" "$RUN.$(date +%Y%m%d-%H%M%S).$$"
   fi
@@ -268,6 +269,7 @@ cmd_init() {
     {
       printf 'commit=%s\n' "$(git -C "$ROOT" rev-parse HEAD)"
       printf 'tree=%s\n' "$start_tree"
+      printf 'parent=%s\n' "$parent"
     } >"$RUN/start"
     git -C "$ROOT" status --short >"$RUN/dirty"
     : >"$RUN/children.tsv"
@@ -276,6 +278,8 @@ cmd_init() {
     snapshot_env
     sync_outcomes
   fi
+  require_lead
+  recover_pending
   show
 }
 
@@ -292,14 +296,13 @@ cmd_spawn() {
   local role=${1:?missing role} name=${2:?missing name}
   shift 2
   name_ok "$role"; name_ok "$name"
-  [[ $name =~ ^[a-z0-9_]+$ ]] || die 'native task names allow lowercase letters, digits and underscores'
   [[ $name != requirements && $name != contract && $name != check ]] || die "reserved name $name"
   if [[ $name == verify || $role == verify ]]; then
     [[ $name == verify && $role == verify ]] || die 'reserve verify for the final audit'
   fi
   [[ -f $ROLES/$role.md ]] || die "unknown role $role"
   need_run
-  local task='' from='' lane='' model='' effort='' command='' dry=0 cwd="$ROOT" args
+  local task='' from='' lane='' model='' effort='' command='' dry=0 cwd="$ROOT"
   while (($#)); do
     case $1 in
       --from) from=${2:?}; shift 2 ;;
@@ -323,69 +326,101 @@ cmd_spawn() {
   fi
   if [[ -n $lane ]]; then task=$(with_lane "$lane" "$task"); fi
   if [[ -n $command ]]; then task="$command"$'\n'"$task"; fi
-  task="Checkout: $cwd. Follow its AGENTS.md and applicable skills. The lead owns Git and starts all workers. Return your report with a one-word outcome ($(fm "$ROLES/$role.md" outcomes) or BLOCKED), a Summary and stable finding IDs. The lead saves it in $RUN/$name.md.
-$task"
-  # Native tool names live for the lead's whole thread, across ledger runs.
-  local native_name="${name}_$(date +%s)_$$"
-  args=$(printf '%s\n' "$task" | bun "$SKILL/scripts/dispatch.ts" "$role" "$native_name")
-  if [[ -n $model ]]; then args=$(jq --arg m "$model" '.model=$m' <<<"$args"); fi
-  if [[ -n $effort ]]; then args=$(jq --arg e "$effort" '.reasoning_effort=$e' <<<"$args"); fi
-  if ((!dry)); then
-    [[ -z $(addr_of "$name") && ! -e $RUN/$name.lock ]] || die "name already in use: $name"
-    rm -f "$RUN/$name.md" "$RUN/$name.mark" "$RUN/$name.outcome" "$RUN/$name.outcome.seen"
-    if [[ $(fm "$ROLES/$role.md" gate) == yes ]]; then tree_hash >"$RUN/$name.mark"; fi
-    printf '%s\n' "$task" >"$RUN/$name.brief.md"
-    printf '%s\t%s\tcodex\tpending\n' "$name" "$role" >>"$RUN/children.tsv"
-    log "spawn name=$name role=$role model=$(jq -r .model <<<"$args") effort=$(jq -r .reasoning_effort <<<"$args")"
-  fi
-  printf '%s\n' "$args"
-}
+  local rf="$ROLES/$role.md" prompt report_command effort_value
+  model=${model:-$(fm "$rf" model)}
+  effort=${effort:-$(fm "$rf" reasoning_effort)}
+  [[ -n $model && -n $effort ]] || die "missing Codex model or effort for $role"
+  effort_value=$(jq -nc --arg effort "$effort" '$effort')
+  printf -v report_command 'bash %q result %q' "$SKILL/scripts/agents.sh" "$name"
+  prompt="$(sed '1d; 2,/^---$/d' "$rf")
 
-cmd_bind() {
-  need_run; name_ok "$1"
-  [[ $(addr_of "$1") == pending ]] || die 'expected pending dispatch'
-  [[ -n $2 && $2 != pending && $2 != *[[:space:]]* ]] || die 'invalid native agent ID'
-  awk -F'\t' -v OFS='\t' -v n="$1" -v a="$2" '$1==n {$4=a} {print}' "$RUN/children.tsv" >"$RUN/children.tmp"
-  mv "$RUN/children.tmp" "$RUN/children.tsv"
+## Working for the lead
+
+Checkout: $cwd. Follow its AGENTS.md and relevant skills. You are an assigned child. The lead owns Git and delegation. Stay in this terminal for follow-ups.
+Write the report with ## Summary first and use stable finding IDs. After every turn, save it and notify the lead by running:
+  $report_command OUTCOME 'one-line result' < report-file
+Pass the report on stdin. Allowed outcomes: $(fm "$rf" outcomes), or BLOCKED. Finish the turn after recording it. If Herdr cannot deliver the notification, the report is still saved at $RUN/$name.md.
+Only write files your assignment allows, plus your report under $RUN.
+
+## Assignment
+
+$task"
+  local -a argv=(env "PATH=$PATH" "ORCH_RUN_ID=$LEAD" "ORCH_LEAD_ROOT=$ROOT" "ORCH_WORKER_NAME=$name" \
+    codex --no-daemon --sandbox workspace-write --model "$model" -c "model_reasoning_effort=$effort_value")
+  if [[ "$cwd/" != "$ROOT/"* ]]; then argv+=(--add-dir "$RUN"); fi
+  argv+=(-- "$prompt")
+  if ((dry)); then
+    jq -n --arg name "$name" --arg cwd "$cwd" --args \
+      '{name:$name,cwd:$cwd,argv:$ARGS.positional}' -- "${argv[@]:5}"
+    return
+  fi
+  require_lead
+  have_name "$name"
+  rm -f "$RUN/$name.md" "$RUN/$name.mark" "$RUN/$name.changed" "$RUN/$name.outcome" "$RUN/$name.outcome.seen"
+  if [[ $(fm "$rf" gate) == yes ]]; then tree_hash >"$RUN/$name.mark"; fi
+  printf '%s\n' "$task" >"$RUN/$name.brief.md"
+  log "spawn name=$name role=$role model=$model effort=$effort"
+  start_terminal "$name" "$role" codex "$cwd" "${argv[@]}"
 }
 
 cmd_result() {
+  (($# == 2 || $# == 3)) || die 'result needs NAME OUTCOME [SUMMARY] and the report on stdin'
   need_run; name_ok "$1"
-  local role words
+  local role words addr summary temp
   role=$(role_of "$1"); words=' BLOCKED '
   [[ -n $role && $role != job ]] || die 'expected a registered agent'
-  [[ ! -s $RUN/$1.outcome ]] || die 'result already collected; send a follow-up for a new turn'
-  if [[ $(addr_of "$1") == pending && $2 != BLOCKED ]]; then die 'bind the agent first'; fi
+  addr=$(addr_of "$1")
+  if [[ -n ${ORCH_WORKER_NAME:-} ]]; then
+    [[ $ORCH_WORKER_NAME == "$1" && -n ${HC_TERMINAL_ID:-} &&
+       ( $addr == "$HC_TERMINAL_ID" || $addr == pending ) ]] || die 'report only for your own assignment'
+  else
+    require_lead
+    [[ $2 == BLOCKED ]] || die 'only the worker records its verdict'
+  fi
+  [[ ! -s $RUN/$1.outcome ]] || die 'result already recorded for this turn'
   words+="$(fm "$ROLES/$role.md" outcomes) "
   [[ $words == *" $2 "* && $2 =~ ^[A-Z_]+$ ]] || die "invalid outcome $2 for $role"
-  cat >"$RUN/$1.md.tmp"
-  [[ -s $RUN/$1.md.tmp ]] || die 'report is empty'
-  mv "$RUN/$1.md.tmp" "$RUN/$1.md"
-  printf '%s\n' "$2" >"$RUN/$1.outcome"
-  sync_outcomes
+  temp=$(mktemp "$RUN/$1.report.XXXXXX")
+  cat >"$temp"
+  if [[ ! -s $temp ]]; then rm -f "$temp"; die 'report is empty'; fi
+  mv "$temp" "$RUN/$1.md"
+  printf '%s\n' "$2" >"$temp"
+  mv "$temp" "$RUN/$1.outcome"
+  printf '%s %s | %s\n' "$2" "$1" "$RUN/$1.md"
+  if [[ -n ${ORCH_WORKER_NAME:-} ]]; then
+    summary=${3:-see report}
+    notify "$1" "$2" "$summary" "$(startval parent)" "$RUN/$1.md"
+  fi
 }
 
 followup() {
-  local name=$1 msg=$2 addr
+  local name=$1 msg=$2 info addr
+  require_lead
+  [[ -n $(role_of "$name") && $(role_of "$name") != job ]] || die 'expected a registered worker'
   addr=$(addr_of "$name")
-  [[ -n $addr && $addr != pending && $(role_of "$name") != job ]] || die 'expected a bound agent'
-  [[ -s $RUN/$name.outcome ]] || die 'collect the previous turn before issuing a follow-up'
+  [[ $addr != pending ]] || die "$name is pending; resume with agents.sh init"
+  info=$(owned_terminal "$name" "$addr") || die "could not find the terminal for $name"
+  [[ $(jq -r .state <<<"$info") == live ]] || die "$name has exited"
   rm -f "$RUN/$name.outcome" "$RUN/$name.outcome.seen"
-  jq -n --arg target "$addr" --arg message "$msg" '{target:$target,message:$message}'
+  if [[ $msg == /* ]]; then
+    env -u HC_TERMINAL_ID hc send "$addr" "$msg"
+  else
+    hc send "$addr" "$msg"
+  fi
 }
 cmd_send() {
   need_run; name_ok "$1"
   local cur=''
   if [[ -f $RUN/$1.mark ]]; then cur=$(tree_hash); fi
-  followup "$1" "${2:?missing message}"
+  followup "$1" "${2:?missing message}" || die 'delivery failed; inspect the worker before retrying'
   if [[ -n $cur ]]; then printf '%s\n' "$cur" >"$RUN/$1.mark"; fi
 }
 cmd_wait() {
-  need_run
+  need_run; require_lead
   local seconds
-  seconds=$(conf wait_max 60)
-  [[ $seconds =~ ^[1-9][0-9]*$ && $seconds -ge 10 && $seconds -le 3600 ]] || die 'wait_max must be 10 to 3600 seconds'
-  jq -n --argjson s "$seconds" '{timeout_ms:($s * 1000)}'
+  seconds=$(conf wait_max 55)
+  [[ $seconds =~ ^[1-9][0-9]*$ && $seconds -le 60 ]] || die 'wait_max must be 1 to 60 seconds'
+  exec hc wait --children any --timeout "$seconds"
 }
 cmd_report() {
   local full=0 name='' a f
@@ -413,7 +448,7 @@ cmd_recheck() {
   [[ -f $RUN/$n.mark && $(role_of "$n") != job ]] || die 'expected an agent gate'
   cur=$(tree_hash)
   git -C "$ROOT" diff --name-only --no-renames "$(cat "$RUN/$n.mark")" "$cur" >"$RUN/$n.changed"
-  followup "$n" "Recheck ${*:-all criteria} and files listed in $RUN/$n.changed. Return an updated verdict and report."
+  followup "$n" "Recheck ${*:-all criteria} and files listed in $RUN/$n.changed. Record an updated verdict and report." || die 'delivery failed; inspect the worker before retrying'
   printf '%s\n' "$cur" >"$RUN/$n.mark"
   log "recheck name=$n ids=$*"
 }
@@ -440,61 +475,76 @@ cmd_jobs() {
 
 
 cmd_job() {
-  local action=$1
-  shift
-  local job=${1:?missing job} name jf f rc=0 verdict
+  local job=${1:?missing job} name jf f old
   shift
   name_ok "$job"; name=$job
   if [[ ${1:-} == --name ]]; then name=${2:?}; shift 2; fi
   if [[ ${1:-} == -- ]]; then shift; fi
   name_ok "$name"
   [[ $name != requirements && $name != contract && $name != verify && ( $name != check || $job == check ) ]] || die "reserved name $name"
-  need_run
+  need_run; require_lead
   jf=$(job_file "$job") || die "unknown job $job"
-  local skip=0
-  if [[ -n $(role_of "$name") && $(role_of "$name") != job ]]; then die 'name belongs to an agent'; fi
-  [[ ! -f $RUN/$name.brief.md ]] || die "name belongs to a previous agent: $name"
-  if [[ $action == job ]]; then
-    exec python3 "$SKILL/scripts/job-lock.py" "$RUN/$name.lock" bash "$SKILL/scripts/agents.sh" _job "$job" --name "$name" -- "$@"
+  if [[ -n $(role_of "$name") ]]; then
+    [[ $(role_of "$name") == job ]] || die 'name belongs to an agent'
+    remove_terminal "$name" job
+    unregister "$name"
   fi
-  if [[ -z $(role_of "$name") ]]; then printf '%s\tjob\tsh\tlocal\n' "$name" >>"$RUN/children.tsv"; fi
+  have_name "$name"
   rm -f "$RUN/$name.outcome" "$RUN/$name.outcome.seen" "$RUN/$name.md"
   tree_hash >"$RUN/$name.mark"
+  local skip=0
   if (($# == 0)) && [[ $(jhdr "$jf" args) == touched ]]; then
     while IFS= read -r -d '' f; do
       if [[ -e $ROOT/$f ]]; then set -- "$@" "$f"; fi
     done < <(git -C "$ROOT" diff --name-only -z --no-renames "$(startval tree)" "$(cat "$RUN/$name.mark")")
     if (($# == 0)); then skip=1; fi
   fi
-  export ORCH_RUN="$RUN" ORCH_ROOT="$ROOT" ORCH_NAME="$name" ORCH_SUMMARY="$RUN/$name.summary" ORCH_LOG="$RUN/$name.log"
+  log "job name=$name script=$job"
+  start_terminal "$name" job sh "$ROOT" env "PATH=$PATH" \
+    bash "$SKILL/scripts/agents.sh" _job "$name" "$jf" "$RUN" "$ROOT" "$(startval parent)" "$skip" "$@"
+}
+
+# Run in the job's own terminal. Publish the report before the verdict.
+cmd__job() {
+  local name=$1 jf=$2 run=$3 root=$4 parent=$5 skip=$6 rc=0 verdict
+  shift 6
+  unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+  export ORCH_RUN="$run" ORCH_ROOT="$root" ORCH_NAME="$name" ORCH_SUMMARY="$run/$name.summary" ORCH_LOG="$run/$name.log"
   export ORCH_LIB="$SKILL/scripts/job-lib.sh"
   : >"$ORCH_SUMMARY"
-  log "job name=$name script=$job"
   if ((skip)); then
-    printf 'No existing touched files; skipped %s.\n' "$job" | tee "$ORCH_SUMMARY" >"$ORCH_LOG"
+    printf 'No existing touched files; skipped %s.\n' "$name" | tee "$ORCH_SUMMARY" "$ORCH_LOG"
   else
-    (unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-     cd "$ROOT" && bash "$jf" "$@") 9>&- >"$ORCH_LOG" 2>&1 || rc=$?
+    set +e
+    (cd "$root" && bash "$jf" "$@") 2>&1 | tee "$ORCH_LOG"
+    rc=${PIPESTATUS[0]}
+    set -e
   fi
   case $rc in 0) verdict=PASS ;; 3) verdict=UNCONFIGURED ;; *) verdict=FAIL ;; esac
   { printf '## Summary\n\n%s (exit %s)\n' "$verdict" "$rc"; cat "$ORCH_SUMMARY"
-    printf '\n## Output\n\nFull log: %s\n' "$ORCH_LOG"; } >"$RUN/$name.md"
-  printf '%s\n' "$verdict" >"$RUN/$name.outcome"
-  sync_outcomes
-  printf '%s %s | %s\n' "$verdict" "$name" "$RUN/$name.md"
+    printf '\n## Output\n\nFull log: %s\n' "$ORCH_LOG"; } >"$run/$name.md"
+  printf '%s\n' "$verdict" >"$run/$name.outcome.tmp"
+  mv "$run/$name.outcome.tmp" "$run/$name.outcome"
+  printf '%s %s | %s\n' "$verdict" "$name" "$run/$name.md"
+  notify "$name" "$verdict" "exit $rc" "$parent" "$run/$name.md"
   exit "$rc"
 }
 cmd_ls() { need_run; list; }
 cmd_close() {
-  need_run
-  local n
+  need_run; require_lead
+  local n action
   if [[ ${1:-} == --all ]]; then
     set --
     while IFS=$'\t' read -r n rest; do set -- "$@" "$n"; done <"$RUN/children.tsv"
   fi
   for n in "$@"; do
     name_ok "$n"; [[ -n $(role_of "$n") ]] || die "unknown child $n"
-    [[ -s $RUN/$n.outcome ]] || die "$n still active; finish it or record its confirmed interruption"
+    action=close
+    if [[ ! -s $RUN/$n.outcome ]]; then
+      [[ $(role_of "$n") == job ]] || die "$n has no report; finish it or record its confirmed interruption"
+      action=job
+    fi
+    remove_terminal "$n" "$action"
     unregister "$n"; log "close name=$n"
   done
 }
@@ -520,8 +570,8 @@ cmd_note() {
 cmd_verify() {
   local agent=1
   if [[ ${1:-} == --no-agent ]]; then agent=0; fi
-  need_run
-  local size req='' waived cur name role addr st out tree pass r
+  need_run; require_lead
+  local all size req='' waived cur name role addr st out tree pass r
   local seen=' ' fails='' rows='' needqa=0 checked=0 state="$RUN/verify.state"
   size=$(note_val size)
   waived=" $(note_vals waive)"
@@ -532,6 +582,7 @@ cmd_verify() {
     *) fails+="- unknown size '$size'"$'\n' ;;
   esac
   cur=$(tree_hash)
+  all=$(hc ls --all --json)
   if [[ $size == small || $size == large ]]; then
     [[ -s $RUN/requirements.md ]] || fails+="- missing requirements.md"$'\n'
   fi
@@ -541,15 +592,15 @@ cmd_verify() {
   if [[ -s $RUN/children.tsv ]]; then
     while IFS=$'\t' read -r name role _ addr; do
       if [[ -z $name || $role == verify ]]; then continue; fi
-      st=$(status_of "$name")
+      st=$(terminal_status "$name" "$addr" "$all")
       out=$(result_of "$name")
       tree='-'
       if [[ -f $RUN/$name.mark ]]; then
         if [[ $(cat "$RUN/$name.mark") == "$cur" ]]; then tree=current; else tree=stale; fi
       fi
       rows+="$(printf '%-18s %-10s %-9s %-12s %s' "$name" "$role" "$st" "$out" "$tree")"$'\n'
-      if [[ $st == working || $st == running ]]; then
-        fails+="- $name is still $st"$'\n'
+      if [[ $out == - ]]; then
+        fails+="- $name has no outcome (Herdr: $st)"$'\n'
       elif [[ $out == BLOCKED ]]; then
         fails+="- $name ($role) is blocked"$'\n'
       elif [[ $role == job ]]; then
@@ -624,8 +675,9 @@ cmd_verify() {
     return
   fi
   audit="Requirements: $RUN/requirements.md. State: $state. Reports: $RUN/<name>.md."
-  printf 'Mechanical check OK. Dispatch the audit using the following tool arguments.\n'
+  printf 'Mechanical check OK. Requesting the final audit in Herdr.\n'
   if [[ $(addr_of verify) == pending && $(result_of verify) == BLOCKED ]]; then
+    remove_terminal verify close
     unregister verify
   fi
   if [[ -n $(addr_of verify) ]]; then
@@ -680,8 +732,8 @@ case ${1:-} in
   touched) cmd_touched ;;
   lanes) cmd_lanes ;;
   jobs) cmd_jobs ;;
-  job | _job) cmd_job "$@" ;;
-  bind) shift; cmd_bind "$@" ;;
+  job) shift; cmd_job "$@" ;;
+  _job) shift; cmd__job "$@" ;;
   result) shift; cmd_result "$@" ;;
   ls) cmd_ls ;;
   close) shift; cmd_close "$@" ;;
