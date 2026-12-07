@@ -1102,7 +1102,7 @@ export function createWebReview(options: WebReviewOptions) {
         await cdp.send("Target.activateTarget", { targetId });
         state = "ready";
         detail =
-          "Use the page normally. Choose Annotate to select an element or drag an area.";
+          "Click the circle to toggle Browse and Annotate. Hold it to choose a capture type or drag it to move.";
         listeners.push(
           cdp.on("Target.detachedFromTarget", (event) => {
             if (

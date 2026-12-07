@@ -40,11 +40,13 @@ the floating note window. Reopening a note scrolls to and highlights its capture
 block on the page. In the diff, after-capture and page-targeting actions belong to
 the agent workflow rather than extra note buttons.
 
-The page opens in **Browse** so you can use the app normally. Choose **Annotate**
-in the floating toolbar to capture an element. Use its targeting menu to select
-a containing block, multiple elements, an area, or a point. Hold Alt to interact
-with the page temporarily, or drag the toolbar out of the way. Point captures
-retain metadata without a screenshot.
+The page opens in **Browse** so you can use the app normally. Click the circular
+launcher to toggle **Browse** and **Annotate**. Hold it to open the capture type
+chooser. Its outer ring fills during the hold. Press ArrowDown when the launcher
+has focus to open the chooser with the keyboard. Choose a containing block,
+multiple elements, an area, or a point. Drag the launcher to move it, or hold Alt to
+interact with the page temporarily. Point captures retain metadata without a
+screenshot.
 
 **Add capture** temporarily minimizes the note so you can select more evidence.
 The editor returns with its text intact after capture; Escape cancels selection

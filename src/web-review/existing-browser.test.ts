@@ -122,7 +122,7 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
       const action = "document.querySelector('#action')";
       await click(action);
       expect(await js("clicks")).toBe(1);
-      await click(`${overlay}.shadowRoot.querySelector('[data-annotate]')`);
+      await click(`${overlay}.shadowRoot.querySelector('[data-launcher]')`);
       await click(action);
       await until(
         () => js(`!!${overlay}?.shadowRoot.querySelector('iframe')`),

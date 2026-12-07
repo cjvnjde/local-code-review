@@ -151,6 +151,10 @@ export function installPageReview(config: {
     y: number;
     origin: { x: number; y: number };
     moved: boolean;
+    held: boolean;
+    startedAt: number;
+    timer: number;
+    frame: number;
   } | null = null;
   const reviewOrigin = new URL(config.reviewUrl).origin;
   const host = document.createElement("div");
@@ -187,10 +191,11 @@ export function installPageReview(config: {
     :host{all:initial;--fs-body:13px;--fs-small:11px;--tap:32px;--tap-lg:30px;--icon:16px;--row:36px;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--radius-sm:4px;--radius-md:8px;--bar-height:calc(var(--tap-lg) + var(--space-2)*2);--panel:#222228;--panel2:#18181c;--crust:#111114;--hover:#2a2a32;--edge:#2b2b33;--ink:#e8e8ed;--ink-dim:#91919f;--accent:#b0a0ff;--primary-ink:#19142e;--focus:#b0a0ff;--sel:color-mix(in srgb,var(--accent) 14%,transparent);--mark:#e3b341;color:var(--ink);font:var(--fs-body)/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
     *{box-sizing:border-box}button,a{font:inherit}button,.review-link{min-width:var(--tap-lg);min-height:var(--tap-lg);border:0;background:transparent;color:inherit;border-radius:var(--radius-sm);padding:var(--space-1) var(--space-2);cursor:pointer}
     button:hover,.review-link:hover{background:var(--hover)}button:focus-visible,.review-link:focus-visible,.head b:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}button:disabled{opacity:.55;cursor:wait}button[aria-pressed=true]{background:var(--sel);color:var(--accent)}.review-link{text-decoration:none}
-    .launcher{pointer-events:auto;position:fixed;left:var(--space-4);bottom:var(--space-4);display:flex;align-items:center;gap:var(--space-1);height:44px;max-width:calc(100vw - 24px);padding:var(--space-1);border-radius:var(--radius-md);background:var(--panel2);font-weight:700;box-shadow:0 4px 24px #0005}
-    .launcher [data-launcher]{touch-action:none;cursor:grab;border-left:1px solid var(--edge);border-radius:0 var(--radius-sm) var(--radius-sm) 0}
-    .launcher [data-launcher]:active{cursor:grabbing}.launcher button[aria-pressed=true]{background:var(--accent);color:var(--primary-ink)}
-    .mode-state{white-space:nowrap}
+    .launcher{pointer-events:auto;position:fixed;left:var(--space-4);bottom:var(--space-4);display:flex;flex-direction:column;align-items:center;justify-content:center;width:calc(var(--tap) + var(--space-3));height:calc(var(--tap) + var(--space-3));min-width:calc(var(--tap) + var(--space-3));min-height:calc(var(--tap) + var(--space-3));padding:0;border:1px solid var(--edge);border-radius:50%;background:var(--panel2);font-weight:700;touch-action:none;cursor:grab;box-shadow:0 0 0 4px var(--panel2),0 0 0 5px var(--edge),0 4px 24px #0005}
+    .launcher:active{cursor:grabbing}.launcher[aria-pressed=true]{background:var(--accent);color:var(--primary-ink);box-shadow:0 0 0 4px var(--panel2),0 0 0 5px var(--edge),0 0 0 9px var(--sel),0 4px 24px #0005}.launcher:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+    .launcher>svg{position:absolute;inset:-4px;width:52px;height:52px;overflow:visible;pointer-events:none}
+    .hold-track,.hold-progress{fill:none;stroke-width:3}.hold-track{stroke:var(--edge)}.hold-progress{stroke:var(--accent);stroke-dasharray:150.8;stroke-dashoffset:150.8;stroke-linecap:round;transform:rotate(-90deg);transform-origin:26px 26px}
+    .launcher-mark{font-size:12px;line-height:14px}.mode-state{padding:0;border:0;border-radius:0;background:transparent;color:var(--ink-dim);font-size:9px;line-height:12px}.launcher[aria-pressed=true] .mode-state{color:var(--primary-ink)}
     .bar{pointer-events:auto;position:fixed;display:flex;gap:var(--space-1);align-items:center;padding:var(--space-2);border:0;border-radius:var(--radius-md);background:var(--panel2);box-shadow:0 4px 24px #0005;width:280px;max-width:calc(100vw - var(--space-3)*2);max-height:calc(100dvh - 80px);overflow:auto;flex-wrap:wrap}
     .bar [data-mode],.bar [data-multiple]{width:100%;text-align:left;display:flex;align-items:baseline;gap:var(--space-2)}.bar small{font-size:var(--fs-small);color:var(--ink-dim);font-weight:400}.bar [data-notes]{width:100%;text-align:left;color:var(--ink-dim)}
     .outline{position:fixed;pointer-events:none;border:2px solid var(--accent);background:var(--sel);border-radius:var(--radius-sm);display:none}
@@ -219,7 +224,7 @@ export function installPageReview(config: {
   <div class="capture-prompt" hidden role="status"><span data-capture-instruction></span><button data-cancel-capture>Cancel · Esc</button></div>
   <div class="selection-tools" hidden><span data-selection-count></span><button data-write>Write note</button><button data-clear>Clear</button></div>
   <div class="dock" hidden><div class="head"><b tabindex="0" title="Drag to move; arrow keys move the note window"></b><select data-triage aria-label="Note triage" hidden></select><a class="review-link" data-panel-review target="lcr-review" rel="noopener" aria-label="Open full review" title="Open full review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6M10 14 21 3M21 14v7H3V3h7"/></svg></a><button type="button" data-minimize aria-label="Minimize note panel" title="Minimize note panel" aria-expanded="true">−</button><button type="button" data-close aria-label="Close note panel" title="Close note panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><div class="content"></div><button type="button" class="resize" data-resize="se" aria-label="Resize note panel" title="Drag to resize; arrow keys resize; Shift moves farther"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 13 13 3M8 13l5-5M12 13l1-1"/></svg></button>${(["n", "e", "s", "w"] as const).map((edge, i) => `<button type="button" class="resize resize-edge" data-resize="${edge}" aria-label="Resize note panel from ${["top", "right", "bottom", "left"][i]}" title="Drag to resize; arrow keys resize; Shift moves farther"></button>`).join("")}</div>
-  <div class="launcher" role="group" aria-label="Page review mode"><button data-browse title="Use page controls normally">Browse</button><button data-annotate title="Select page content to capture for a note; hold Alt to browse temporarily">Annotate</button><button data-launcher aria-label="Capture targeting: Element" aria-expanded="false" aria-controls="capture-tools" title="Choose capture target; drag to move"><span class="mode-state">Element</span><span aria-hidden="true"> ▾</span></button></div>
+  <button class="launcher" data-launcher type="button" aria-label="Toggle page review mode" aria-keyshortcuts="ArrowDown" aria-pressed="false" aria-expanded="false" aria-controls="capture-tools" title="Click to toggle Browse or Annotate. Hold to choose a capture type. Press ArrowDown to open the chooser. Drag to move. Hold Alt to browse temporarily."><svg viewBox="0 0 52 52" aria-hidden="true"><circle class="hold-track" cx="26" cy="26" r="24"></circle><circle class="hold-progress" data-hold-progress data-progress="0" cx="26" cy="26" r="24"></circle></svg><span class="launcher-mark" aria-hidden="true">lcr</span><span class="mode-state" aria-hidden="true">OFF</span></button>
   <div class="bar" id="capture-tools" role="group" aria-label="Capture targeting" hidden><button data-mode="element" aria-pressed="true" title="Hover for dimensions; Alt + wheel picks parents; Shift-click selects multiple; drag selects an area">Element <small>One element</small></button><button data-mode="block" aria-pressed="false" title="Select the containing layout section">Block <small>Containing section</small></button><button data-multiple aria-pressed="false" title="Collect elements for one note, then choose Write note">Multiple <small>Several elements, one note</small></button><button data-mode="area" aria-pressed="false" title="Drag a rectangle to capture an area">Area <small>Drag a rectangle</small></button><button data-mode="point" aria-pressed="false" title="Click a point to capture its surroundings">Point <small>Click a location</small></button><button data-notes>Notes ↗</button></div><section class="notifications" aria-label="Notifications"></section>`;
   // A transformed body must not become the containing block of the overlay.
   document.documentElement.append(host);
@@ -275,7 +280,19 @@ export function installPageReview(config: {
     outline = $(".outline");
   const launcher = $(".launcher"),
     targeting = $("[data-launcher]"),
-    bar = $(".bar");
+    bar = $(".bar"),
+    holdProgress = root.querySelector<SVGCircleElement>(
+      "[data-hold-progress]",
+    )!;
+  const launcherHoldDuration = 450,
+    launcherProgressCircumference = 150.8;
+  function updateLauncherProgress(progress: number) {
+    const value = Math.max(0, Math.min(1, progress));
+    holdProgress.dataset.progress = String(value);
+    holdProgress.style.strokeDashoffset = String(
+      launcherProgressCircumference * (1 - value),
+    );
+  }
   const positionKey = "lcr:launcher:" + config.reviewUrl;
   let launcherPosition = { x: 18, y: innerHeight - 62 };
   try {
@@ -624,11 +641,13 @@ export function installPageReview(config: {
     const label = multiple
       ? "Multiple"
       : targetMode[0].toUpperCase() + targetMode.slice(1);
-    targeting.setAttribute("aria-label", "Capture targeting: " + label);
-    $(".mode-state").textContent = label;
-    const browsing = mode === "browse" || temporaryBrowse;
-    $("[data-browse]").setAttribute("aria-pressed", String(browsing));
-    $("[data-annotate]").setAttribute("aria-pressed", String(!browsing));
+    const annotating = mode !== "browse" && !temporaryBrowse;
+    targeting.setAttribute("aria-pressed", String(annotating));
+    $(".mode-state").textContent = annotating ? "ON" : "OFF";
+    targeting.title =
+      `${annotating ? "Annotate" : "Browse"} · ${label}. Click to toggle. ` +
+      "Hold to choose a capture type. Press ArrowDown to open the chooser. " +
+      "Drag to move. Hold Alt to browse temporarily.";
     $("[data-capture-instruction]").textContent =
       mode === "browse"
         ? "Choose Annotate to add a capture."
@@ -2658,12 +2677,9 @@ export function installPageReview(config: {
       ((b as HTMLElement).onclick = () => {
         hideTools();
         setMode((b as HTMLElement).dataset.mode!);
+        targeting.focus({ preventScroll: true });
       }),
   );
-  $("[data-browse]").onclick = () => setMode("browse");
-  $("[data-annotate]").onclick = () => {
-    if (mode === "browse") setMode(selectionMode);
-  };
   $("[data-cancel-capture]").onclick = () => {
     if (!busy) finishAddCapture();
   };
@@ -2675,6 +2691,7 @@ export function installPageReview(config: {
     $("[data-multiple]").setAttribute("aria-pressed", String(value));
     hideTools();
     updateLauncher();
+    targeting.focus({ preventScroll: true });
   };
   $("[data-notes]").onclick = () => {
     hideTools();
@@ -2841,17 +2858,47 @@ export function installPageReview(config: {
       y: e.clientY,
       origin: { x: rendered.x, y: rendered.y },
       moved: false,
+      held: false,
+      startedAt: performance.now(),
+      timer: 0,
+      frame: 0,
     };
     launcherPress = press;
+    updateLauncherProgress(0);
     targeting.setPointerCapture(e.pointerId);
     e.preventDefault();
+    const animateProgress = () => {
+      if (launcherPress !== press || press.moved || press.held) return;
+      const progress = Math.min(
+        1,
+        (performance.now() - press.startedAt) / launcherHoldDuration,
+      );
+      updateLauncherProgress(progress);
+      if (progress < 1) press.frame = requestAnimationFrame(animateProgress);
+    };
+    press.frame = requestAnimationFrame(animateProgress);
+    press.timer = window.setTimeout(() => {
+      if (launcherPress !== press || press.moved) return;
+      press.held = true;
+      cancelAnimationFrame(press.frame);
+      updateLauncherProgress(1);
+      expand(true);
+    }, launcherHoldDuration);
   };
   targeting.onpointermove = (e) => {
-    if (!launcherPress || e.pointerId !== launcherPress.id) return;
+    if (
+      !launcherPress ||
+      e.pointerId !== launcherPress.id ||
+      launcherPress.held
+    )
+      return;
     const dx = e.clientX - launcherPress.x,
       dy = e.clientY - launcherPress.y;
     if (Math.hypot(dx, dy) > 6) {
       launcherPress.moved = true;
+      window.clearTimeout(launcherPress.timer);
+      cancelAnimationFrame(launcherPress.frame);
+      updateLauncherProgress(0);
     }
     if (!launcherPress.moved) return;
     launcherPosition = {
@@ -2862,7 +2909,11 @@ export function installPageReview(config: {
   };
   function endLauncher(cancelled = false) {
     if (!launcherPress) return;
-    suppressLauncherClick = cancelled || launcherPress.moved;
+    window.clearTimeout(launcherPress.timer);
+    cancelAnimationFrame(launcherPress.frame);
+    updateLauncherProgress(0);
+    suppressLauncherClick =
+      cancelled || launcherPress.moved || launcherPress.held;
     if (launcherPress.moved) {
       const rendered = launcher.getBoundingClientRect();
       launcherPosition = { x: rendered.x, y: rendered.y };
@@ -2882,7 +2933,8 @@ export function installPageReview(config: {
     const suppressed = suppressLauncherClick;
     suppressLauncherClick = false;
     if (suppressed && e.detail !== 0) return;
-    expand(!expanded);
+    hideTools();
+    setMode(mode === "browse" ? selectionMode : "browse");
   };
   targeting.oncontextmenu = (e) => {
     e.preventDefault();
@@ -2892,9 +2944,9 @@ export function installPageReview(config: {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       expand(true);
-      bar
-        .querySelector<HTMLButtonElement>("button")
-        ?.focus({ preventScroll: true });
+      bar.querySelector<HTMLButtonElement>("[data-mode]")?.focus({
+        preventScroll: true,
+      });
     }
   };
   function areaRect(a: any, x: number, y: number) {
@@ -3084,8 +3136,10 @@ export function installPageReview(config: {
           return;
         } else if (addingCapture) {
           if (!busy) finishAddCapture();
-        } else if (expanded) hideTools();
-        else if (selected.length) clearSelections();
+        } else if (expanded) {
+          hideTools();
+          targeting.focus({ preventScroll: true });
+        } else if (selected.length) clearSelections();
         else if (!dock.hidden) close();
         else if (mode !== "browse") setMode("browse");
         else return;
@@ -3152,6 +3206,7 @@ export function installPageReview(config: {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    endLauncher(true);
     interactionEvents.length = 0;
     lifecycle.abort();
     clearInterval(refreshTimer);

@@ -299,11 +299,13 @@ See the [theme gallery and editor guide](docs/usage.md#themes-and-custom-colors)
 lcr --web http://localhost:3000 --id checkout-ui
 ```
 
-The app opens in **Browse**. Choose **Annotate** in the floating toolbar, select
-an element or area, and write feedback in the embedded editor. Captures and code
-notes share one Markdown conversation. Web mode requires Chrome, Chromium, or
-Edge. See the [web capture guide](docs/web-ui.md)
-for profiles, existing-browser attachment, and capture context.
+The app opens in **Browse**. Click the circular launcher to switch to **Annotate**,
+then select an element or area and write feedback in the embedded editor. Hold the
+launcher to choose a capture type. Its outer ring fills during the hold. Drag it to
+move it, or hold Alt to use the page temporarily. Captures and code notes share one
+Markdown conversation. Web mode requires Chrome, Chromium, or Edge. See the
+[web capture guide](docs/web-ui.md) for profiles, existing-browser attachment, and
+capture context.
 
 [![Live-page capture with the current floating note editor and a checkout screenshot attached](docs/web-annotation.png)](docs/web-annotation.png)
 

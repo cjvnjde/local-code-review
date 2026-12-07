@@ -152,10 +152,6 @@ browserTest(
     })()`);
       const root = "document.getElementById('overlay').shadowRoot";
       await until("!!window.overlay");
-      const mode = (value: string) =>
-        value === "browse"
-          ? js(`${root}.querySelector('[data-browse]').click()`)
-          : js(`${root}.querySelector('[data-mode="${value}"]').click()`);
       const control = (selector: string) =>
         js(`${root}.querySelector(${JSON.stringify(selector)}).click()`);
       const message = (action: string, extra = {}, token?: string) =>
@@ -211,6 +207,76 @@ browserTest(
         js(
           `${root}.querySelector(${JSON.stringify(selector)}).getAttribute('aria-pressed')`,
         );
+      const toggleLauncher = async () =>
+        click(await pinCenter("[data-launcher]"));
+      const openTools = async () => {
+        await js(
+          `${root}.querySelector('[data-launcher]').focus({preventScroll:true})`,
+        );
+        await press("ArrowDown", "ArrowDown");
+      };
+      const mode = async (value: string) => {
+        if (value === "browse") {
+          if ((await pressed("[data-launcher]")) === "true")
+            await toggleLauncher();
+          return;
+        }
+        await openTools();
+        await control(`[data-mode="${value}"]`);
+      };
+      const holdLauncher = async (
+        expectedPressed: string,
+        suspendWhileOpen = false,
+      ) => {
+        const point = await pinCenter("[data-launcher]");
+        await mouse("mouseMoved", point);
+        await mouse("mousePressed", point);
+        await until(
+          `(()=>{const value=Number(${root}.querySelector('[data-hold-progress]').dataset.progress);return value>0&&value<1})()`,
+        );
+        const ring = await js(`(()=>{
+          const circle=${root}.querySelector('[data-hold-progress]');
+          const button=${root}.querySelector('[data-launcher]');
+          const svg=circle.ownerSVGElement;
+          return {
+            progress:Number(circle.dataset.progress),
+            innerRadius:Number(circle.getAttribute('r'))-parseFloat(getComputedStyle(circle).strokeWidth)/2,
+            buttonRadius:button.getBoundingClientRect().width/2,
+            stroke:getComputedStyle(circle).stroke,
+            svgWidth:svg.getBoundingClientRect().width
+          };
+        })()`);
+        expect(ring.progress).toBeGreaterThan(0);
+        expect(ring.progress).toBeLessThan(1);
+        expect(ring.innerRadius).toBeGreaterThan(ring.buttonRadius);
+        expect(ring.stroke).not.toBe("none");
+        expect(ring.svgWidth).toBeGreaterThan(ring.buttonRadius * 2);
+        await until(`${root}.querySelector('.bar').hidden===false`);
+        expect(await pressed("[data-launcher]")).toBe(expectedPressed);
+        const moved = { x: point.x + 24, y: point.y + 12 };
+        await mouse("mouseMoved", moved, { buttons: 1 });
+        expect(await pinCenter("[data-launcher]")).toEqual(point);
+        expect(
+          await js(
+            `${root}.querySelector('[data-hold-progress]').dataset.progress`,
+          ),
+        ).toBe("1");
+        if (suspendWhileOpen) {
+          await js("window.overlay.suspend(true)");
+          expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(false);
+          expect(
+            await js(
+              `${root}.querySelector('[data-launcher]').getAttribute('aria-expanded')`,
+            ),
+          ).toBe("true");
+          await js("window.overlay.suspend(false)");
+        }
+        await mouse("mouseReleased", moved);
+        await until(
+          `${root}.querySelector('[data-hold-progress]').dataset.progress==='0'`,
+        );
+        expect(await pressed("[data-launcher]")).toBe(expectedPressed);
+      };
       await click(await center("#page-search"));
       expect(await js("document.querySelector('#search-dialog').open")).toBe(
         true,
@@ -228,15 +294,30 @@ browserTest(
         false,
       );
       expect(await captures()).toHaveLength(0);
-      expect(await pressed("[data-browse]")).toBe("true");
-      expect(await pressed("[data-annotate]")).toBe("false");
+      expect(await pressed("[data-launcher]")).toBe("false");
+      expect(
+        await js(
+          `${root}.querySelector('[data-launcher]').getAttribute('aria-keyshortcuts')`,
+        ),
+      ).toBe("ArrowDown");
+      expect(
+        await js(`${root}.querySelector('[data-launcher]').title`),
+      ).toContain("ArrowDown");
       expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(true);
       await js("window.pollReview();window.pollReview()");
       expect(
         await js("requests.filter(r=>r.action==='page-status').length"),
       ).toBe(1);
       expect(await js("requests.filter(r=>r.action==='notes').length")).toBe(0);
-      await control("[data-launcher]");
+      await holdLauncher("false", true);
+      await press("Escape", "Escape");
+      expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(true);
+      expect(
+        await js(
+          `${root}.activeElement===${root}.querySelector('[data-launcher]')`,
+        ),
+      ).toBe(true);
+      await openTools();
       expect(
         await js(`${root}.querySelector('[data-notes]').textContent`),
       ).toBe("Notes ↗");
@@ -245,17 +326,44 @@ browserTest(
         `${root}.querySelector('[data-notes]').textContent==='Notes · 0 ↗'`,
       );
       expect(await js("requests.filter(r=>r.action==='notes').length")).toBe(1);
-      await click(await pinCenter("[data-annotate]"));
-      expect(await pressed("[data-annotate]")).toBe("true");
-      await control("[data-launcher]");
+      await toggleLauncher();
+      expect(await pressed("[data-launcher]")).toBe("true");
+      await toggleLauncher();
+      expect(await pressed("[data-launcher]")).toBe("false");
+      await toggleLauncher();
+      expect(await pressed("[data-launcher]")).toBe("true");
+      await holdLauncher("true");
+      await press("Escape", "Escape");
+      expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(true);
+      expect(
+        await js(
+          `${root}.activeElement===${root}.querySelector('[data-launcher]')`,
+        ),
+      ).toBe(true);
+      await openTools();
       expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(false);
+      expect(
+        await js(
+          `${root}.activeElement===${root}.querySelector('[data-mode="element"]')`,
+        ),
+      ).toBe(true);
+      expect(
+        await js(`getComputedStyle(${root}.activeElement).outlineStyle`),
+      ).not.toBe("none");
+      await control('[data-mode="block"]');
+      expect(
+        await js(
+          `${root}.activeElement===${root}.querySelector('[data-launcher]')`,
+        ),
+      ).toBe(true);
+      await mode("element");
       for (const target of ["block", "area", "point", "element"]) {
-        await control(`[data-mode="${target}"]`);
+        await mode(target);
         expect(await pressed(`[data-mode="${target}"]`)).toBe("true");
-        expect(await pressed("[data-annotate]")).toBe("true");
+        expect(await pressed("[data-launcher]")).toBe("true");
         expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(true);
-        await control("[data-launcher]");
       }
+      await openTools();
       await control("[data-multiple]");
       expect(await pressed("[data-multiple]")).toBe("true");
       await click(at);
@@ -267,7 +375,7 @@ browserTest(
       expect(await js(`${root}.querySelector('.selection-tools').hidden`)).toBe(
         true,
       );
-      await control('[data-mode="element"]');
+      await mode("element");
       for (const type of ["keyDown", "keyUp"] as const) {
         await send("Input.dispatchKeyEvent", {
           type,
@@ -275,8 +383,8 @@ browserTest(
           code: "AltLeft",
           modifiers: type === "keyDown" ? 1 : 0,
         });
-        expect(await pressed("[data-browse]")).toBe(
-          type === "keyDown" ? "true" : "false",
+        expect(await pressed("[data-launcher]")).toBe(
+          type === "keyDown" ? "false" : "true",
         );
         if (type === "keyDown") {
           await mouse("mouseMoved", at, { modifiers: 1 });
@@ -287,6 +395,8 @@ browserTest(
         }
       }
       const launcherBefore = await pinCenter("[data-launcher]");
+      const modeBeforeDrag = await pressed("[data-launcher]");
+      const clicksBeforeDrag = await js("clicks");
       await mouse("mouseMoved", launcherBefore);
       await mouse("mousePressed", launcherBefore);
       await mouse(
@@ -303,6 +413,8 @@ browserTest(
         y: launcherBefore.y - 40,
       });
       expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(true);
+      expect(await pressed("[data-launcher]")).toBe(modeBeforeDrag);
+      expect(await js("clicks")).toBe(clicksBeforeDrag);
 
       await mode("point");
       await js("window.holdCapture=true");
@@ -526,7 +638,7 @@ browserTest(
       expect(await js(`${root}.querySelector('.capture-prompt').hidden`)).toBe(
         true,
       );
-      expect(await pressed("[data-browse]")).toBe("true");
+      expect(await pressed("[data-launcher]")).toBe("false");
       expect(
         await js(
           `${root}.querySelector('iframe')===savedFrame && savedFrame.contentDocument.querySelector('#draft').value==='Keep this draft'`,
@@ -768,7 +880,7 @@ browserTest(
       await mode("browse");
       await js(`window.savedNotes=[{id:'target-note',body:'Target note',web:{before:requests.filter(r=>r.action==='capture').at(-1).payload.capture,after:[]}}];
         window.overlay.focus('target-note')`);
-      expect(await pressed("[data-browse]")).toBe("true");
+      expect(await pressed("[data-launcher]")).toBe("false");
       expect(await pinCenter("[data-active-capture]")).toEqual(at);
       expect(await js(`${root}.querySelector('.pin')`)).toBeNull();
       const clicksBefore = await js("clicks");
@@ -869,11 +981,10 @@ browserTest(
         await js(`(()=>{
         const panel=${root}.querySelector('.dock').getBoundingClientRect();
         const launcher=${root}.querySelector('.launcher').getBoundingClientRect();
+        const button=${root}.querySelector('[data-launcher]');
+        const r=button.getBoundingClientRect();
         return launcher.top >= panel.bottom && launcher.bottom <= innerHeight &&
-          ['[data-browse]','[data-annotate]','[data-launcher]'].every(selector=>{
-            const button=${root}.querySelector(selector), r=button.getBoundingClientRect();
-            return ${root}.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest(selector)===button;
-          });
+          ${root}.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('[data-launcher]')===button;
       })()`),
       ).toBe(true);
       await message("annotation", { open: true });
