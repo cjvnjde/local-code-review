@@ -156,13 +156,17 @@ code is retained in Markdown; missing or ambiguous anchors stay with their file.
 
 ## Agent skills and design ownership
 
-The [task guidance in AGENTS.md](../AGENTS.md#task-guidance) routes agents to seven
-development skills. Six are reusable: design, React components, TypeScript
-contracts, accessibility, UI testing, and Bun packaging. The seventh,
-[lcr-development](../.agents/skills/lcr-development/SKILL.md), owns project behavior:
-the review workflow, Markdown conversation integrity, live updates, draft recovery,
+The [task guidance in AGENTS.md](../AGENTS.md#task-guidance) lists six reusable
+skills covering design, React components, TypeScript contracts, accessibility,
+UI testing, and Bun packaging. The project skill
+[lcr-development](../.agents/skills/lcr-development/SKILL.md) covers the review
+workflow, Markdown conversation integrity, live updates, draft recovery,
 and continuous reading. Editor lifecycle rules belong there rather than in a
 separate live-editor skill.
+
+Use `$orchestrate` to delegate a change, acceptance check, QA run or review to
+native Codex workers using the session's OpenAI model. Use `$deep-review` for an
+independent review of a branch or working tree. Both skills live in this checkout.
 
 The [design skill](../.agents/skills/quiet-workspace-design/SKILL.md) remains the
 single description of the visual language, action placement, note/editor

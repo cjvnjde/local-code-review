@@ -17,11 +17,14 @@ for every change. Combine skills when the work crosses their boundaries.
 | Browser regressions, test fixtures, and visual verification                   | [ui-testing](.agents/skills/ui-testing/SKILL.md)                         |
 | Bun build plugins, embedded assets, dependencies, standalone packaging        | [bun-packaging](.agents/skills/bun-packaging/SKILL.md)                   |
 | lcr workflows, architecture, live updates, draft recovery, review persistence | [lcr-development](.agents/skills/lcr-development/SKILL.md)               |
+| Requested orchestration or parallel work with Codex agents                    | [orchestrate](.agents/skills/orchestrate/SKILL.md)                       |
+| In-depth review of a change or branch                                         | [deep-review](.agents/skills/deep-review/SKILL.md)                       |
 
 Keep reusable design decisions in the design skill. Keep lcr-specific behavioral
 rules in `lcr-development`; [docs/development.md](docs/development.md) supplies
-the implementation map, library inventory, and validation commands. The other
-six skills can be copied independently to another project.
+the implementation map, library inventory, and validation commands. The six
+design and engineering skills above `lcr-development` can be copied independently
+to another project.
 
 Applying saved lcr feedback uses the existing
 [apply-lcr](.agents/skills/apply-lcr/SKILL.md) skill; developing lcr itself uses
