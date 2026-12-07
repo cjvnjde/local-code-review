@@ -1,6 +1,7 @@
 ---
 name: orchestrate
-description: Orchestrate a requested lcr change, review or QA run with role-specific OpenAI models in native Codex workers, model-free jobs and verified gates. Use when the user requests orchestration, delegation or parallel work in this repository.
+description: >-
+  Delegate lcr work to native Codex workers. Writers implement, the check job runs lint, types and tests, and acceptance, QA and deep review verify the result as required. ALWAYS use this skill for changes to product source, tests, build or runtime tooling and configuration, including small fixes, approved plans and review findings. Also use it for reviews, checks and QA of the current checkout. The lead answers questions and investigates, then hands implementation to writers. Applies to the lead in this checkout. Assigned child workers, other repositories, other branches or PRs, and changes explicitly requested on main or in another worktree follow their own workflow.
 ---
 
 # Orchestrate
@@ -18,14 +19,27 @@ The launcher uses Bash, Git, jq and Bun. Shell jobs use Python 3’s standard Un
 
 ## Route the request
 
-| Request                                                    | Do                                                                              |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| A question, an explanation, a plan                         | Answer yourself. Spawn a `scout` only for a large read.                         |
-| A change to product code, or a plan the user just approved | Size it and delegate. Never edit product code yourself, failed checks included. |
-| Review the branch                                          | `reviewer`; stop at the verdict. Fix only when asked.                           |
-| Check the branch against a task or ticket                  | Requirements file, then `acceptance`; stop at its report.                       |
-| Check something in the running app                         | `qa` with the scenarios.                                                        |
-| Docs, agent instructions, this skill                       | Edit them yourself.                                                             |
+Apply this skill before writing product code or reviewing the current checkout. Product changes
+include `src/`, `tests/`, build and runtime scripts in `scripts/`, and their dependency or tool
+configuration. A reply approving a product change starts the implementation workflow. The lead
+investigates and delegates all product edits, including fixes for failed checks and review findings.
+Use the ledger and native Codex dispatch described below for implementation and review. The
+reviewer applies the configured deep-review skill.
+
+An assigned child executes its brief directly. Use the requested workflow for another repository,
+branch or PR and for a change that explicitly targets `main` or another worktree. A request about the
+current checkout follows this skill even if its current branch happens to be `main`. Apply saved
+lcr feedback through apply-lcr first and delegate any product edits it calls for.
+
+| Request                                       | Do                                                       |
+| --------------------------------------------- | -------------------------------------------------------- |
+| A question, an explanation, a plan            | Answer yourself. Spawn a `scout` only for a large read.  |
+| A product change or approval to implement one | Size it and delegate to a writer.                        |
+| Review the branch                             | `reviewer`. Report the verdict. Fix only when asked.     |
+| Run project checks on the branch              | Run the check job and report its result.                 |
+| Check the branch against a task or ticket     | Requirements file, then `acceptance`. Report its result. |
+| Check something in the running app            | `qa` with the scenarios.                                 |
+| Docs, agent instructions, this skill          | Edit them yourself.                                      |
 
 ## Size the change
 
@@ -160,7 +174,7 @@ agents.sh note waive=reviewer "user asked to skip review"
 agents.sh note "ran qa before acceptance: the change is one screen"
 ```
 
-`verify` accepts a waived gate and lists it. Notes, outcomes and rechecks all land in the run's log, and `agents.sh history` shows the path each run took. That record is how this workflow gets tuned, so a deviation without a note is the only wrong kind. Routes that stop at a report (review only, a check against a ticket, QA only) skip `verify`.
+`verify` accepts a waived gate and lists it. Notes, outcomes and rechecks all land in the run's log, and `agents.sh history` shows the path each run took. That record is how this workflow gets tuned, so a deviation without a note is the only wrong kind. Routes that stop at a report (review, check job, acceptance or QA only) skip `verify`.
 
 ## Children
 
