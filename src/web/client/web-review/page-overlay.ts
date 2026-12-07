@@ -77,7 +77,6 @@ export function installPageReview(config: {
       resolve: (v: any) => void;
       reject: (e: Error) => void;
       timer: ReturnType<typeof setTimeout>;
-      preview?: (area: string) => void;
     }
   >();
   let sequence = 0,
@@ -95,6 +94,9 @@ export function installPageReview(config: {
     pendingWeb: any = undefined,
     draftWeb: any = null,
     capturingSelection: any = null,
+    preparingInitialNote = false,
+    preparationTimer: ReturnType<typeof setTimeout> | undefined,
+    preparationRetry: (() => void) | undefined,
     minimized = false,
     frameSaving = false,
     frameEditingOriginal = false,
@@ -210,7 +212,6 @@ export function installPageReview(config: {
     .selected{position:fixed;pointer-events:none;border:2px solid var(--accent);background:var(--sel);border-radius:var(--radius-sm)}
     .selection-tools{pointer-events:auto;position:fixed;bottom:var(--space-4);left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;padding:var(--space-2);border:0;border-radius:var(--radius-md);background:var(--panel2);box-shadow:0 4px 24px #0005;max-width:calc(100vw - var(--space-3)*2)}[data-write]{background:var(--accent);color:var(--crust)}[data-write]:hover{background:var(--accent);color:var(--crust)}
     .error{color:#f38ba8;white-space:pre-wrap}
-    .capture-preview{align-self:center;max-width:calc(100% - 2 * var(--space-4));max-height:50%;object-fit:contain}
     .capture-prompt{pointer-events:auto;position:fixed;top:72px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:var(--space-2);max-width:calc(100vw - 24px);padding:var(--space-2) var(--space-3);background:var(--panel2);border:1px solid var(--accent);border-radius:var(--radius-md);box-shadow:0 4px 24px #0005}.capture-prompt[hidden]{display:none}
     .notifications{position:fixed;right:var(--space-4);bottom:var(--space-4);z-index:3;display:flex;flex-direction:column;gap:var(--space-2);width:360px;max-width:calc(100vw - var(--space-4)*2);pointer-events:none}.notification{pointer-events:auto;display:flex;gap:var(--space-2);padding:var(--space-3);border:1px solid var(--edge);border-radius:var(--radius-md);background:var(--panel);color:var(--ink);box-shadow:0 4px 24px #0005;overflow-wrap:anywhere}.notification div{flex:1;min-width:0}.notification p{margin:0}.notification p+p{margin-top:var(--space-1);color:var(--ink-dim)}.notification button{align-self:start;flex:none}
     @media(max-width:600px){.selection-tools{bottom:72px}.launcher{font-size:12px}}
@@ -503,11 +504,7 @@ export function installPageReview(config: {
     positionLauncher();
     if (value && mode === "browse") void refresh().catch(error);
   }
-  function rpc(
-    action: string,
-    payload: any = {},
-    preview?: (area: string) => void,
-  ): Promise<any> {
+  function rpc(action: string, payload: any = {}): Promise<any> {
     if (disposed)
       return Promise.reject(new Error("The review connection closed."));
     const seq = ++sequence;
@@ -516,7 +513,7 @@ export function installPageReview(config: {
         if (pending.delete(seq))
           reject(new Error("lcr did not respond. Check the review server."));
       }, 30000);
-      pending.set(seq, { resolve, reject, timer, preview });
+      pending.set(seq, { resolve, reject, timer });
       win[config.binding](JSON.stringify({ seq, action, payload }));
     });
   }
@@ -555,6 +552,15 @@ export function installPageReview(config: {
       return false;
     }
     content.querySelector("[data-discard-prompt]")?.remove();
+    clearTimeout(preparationTimer);
+    preparationTimer = undefined;
+    preparingInitialNote = false;
+    preparationRetry = undefined;
+    busy = false;
+    ($("[data-cancel-capture]") as HTMLButtonElement).disabled = false;
+    dock.style.visibility = "";
+    dock.style.pointerEvents = "";
+    dock.removeAttribute("aria-hidden");
     if (frameKind === "draft" && activeToken)
       void rpc("discard", { draftId: activeToken }).catch(() => {});
     panelGeneration++;
@@ -1882,11 +1888,7 @@ export function installPageReview(config: {
     e.preventDefault();
     e.stopImmediatePropagation();
   }
-  function showFrame(
-    kind: "draft" | "note",
-    token: string,
-    preview?: HTMLImageElement,
-  ) {
+  function showFrame(kind: "draft" | "note", token: string) {
     content.textContent = "";
     activeToken = token;
     frameKind = kind;
@@ -1905,9 +1907,10 @@ export function installPageReview(config: {
     pendingReply = false;
     const status = document.createElement("p");
     status.className = "status";
-    status.textContent = "Loading review editor…";
+    status.textContent = preparingInitialNote
+      ? "Preparing your note…"
+      : "Loading review editor…";
     content.append(status);
-    if (preview) content.append(preview);
     const editor = document.createElement("iframe");
     frame = editor;
     editor.title =
@@ -1918,23 +1921,84 @@ export function installPageReview(config: {
     editor.src =
       config.reviewUrl + "/?ui-" + kind + "=" + encodeURIComponent(token);
     editor.onload = () => {
-      if (frame === editor) {
-        status.remove();
-        preview?.remove();
-      }
+      if (frame === editor && !preparingInitialNote) status.remove();
     };
     editor.onerror = () => {
       if (frame === editor) {
-        status.remove();
-        preview?.remove();
-        error(
-          new Error(
-            "The review editor could not load. Open Review to continue.",
-          ),
-        );
+        if (preparingInitialNote)
+          failPreparedNote("The review editor could not load.");
+        else {
+          status.remove();
+          error(
+            new Error(
+              "The review editor could not load. Open Review to continue.",
+            ),
+          );
+        }
       }
     };
     content.append(editor);
+  }
+  function concealDock(conceal: boolean) {
+    dock.style.visibility = conceal ? "hidden" : "";
+    dock.style.pointerEvents = conceal ? "none" : "";
+    if (conceal) dock.setAttribute("aria-hidden", "true");
+    else dock.removeAttribute("aria-hidden");
+  }
+  function failPreparedNote(message: string) {
+    if (!preparingInitialNote) return;
+    clearTimeout(preparationTimer);
+    preparationTimer = undefined;
+    preparingInitialNote = false;
+    busy = false;
+    ($("[data-cancel-capture]") as HTMLButtonElement).disabled = false;
+    tellFrame("capturing", { busy: false });
+    concealDock(false);
+    dock.hidden = false;
+    frame?.remove();
+    frame = null;
+    const status = content.querySelector(".status");
+    status?.remove();
+    error(new Error(`${message} Open Review to continue.`));
+    const retry = document.createElement("button");
+    retry.textContent = "Retry capture";
+    retry.onclick = () => {
+      const run = preparationRetry;
+      close(true);
+      run?.();
+    };
+    content.append(retry);
+  }
+  function revealPreparedNote(screenshotLoaded: boolean) {
+    if (!preparingInitialNote || !frame) return;
+    const generation = panelGeneration;
+    const token = activeToken;
+    clearTimeout(preparationTimer);
+    preparationTimer = undefined;
+    requestAnimationFrame(() => {
+      if (
+        generation !== panelGeneration ||
+        activeToken !== token ||
+        !preparingInitialNote ||
+        !frame
+      )
+        return;
+      const status = content.querySelector<HTMLElement>(".status");
+      if (screenshotLoaded) status?.remove();
+      else {
+        status?.setAttribute("role", "alert");
+        status?.classList.add("error");
+        if (status)
+          status.textContent =
+            "The captured screenshot could not be loaded. You can continue writing and open Review to inspect the capture.";
+      }
+      concealDock(false);
+      dock.hidden = false;
+      positionDock();
+      tellFrame("note-reveal");
+      preparingInitialNote = false;
+      preparationRetry = undefined;
+    });
   }
   function showEvidence(
     web: typeof pendingWeb,
@@ -2015,22 +2079,19 @@ export function installPageReview(config: {
     elements: Element[] = [],
     point?: { x: number; y: number },
   ) {
-    if (busy || frameSaving) return;
+    if (busy || frameSaving || preparingInitialNote) return;
     const appending = !!frame && !!activeToken;
     if (!appending && !close()) return;
     hideTools();
     outline.style.display = "none";
     const generation = panelGeneration;
-    const status = document.createElement("p");
-    status.className = "status";
-    status.setAttribute("role", "status");
-    status.textContent = "Capturing page and selected area…";
-    let preview: HTMLImageElement | undefined;
     if (!appending) {
-      dock.hidden = false;
-      $(".head b").textContent = "New web note";
-      minimize(false);
-      content.append(status);
+      preparingInitialNote = true;
+      preparationRetry = () => void choose(el, r, kind, elements, point);
+    }
+    if (!appending) {
+      concealDock(false);
+      dock.hidden = true;
     }
     busy = true;
     ($("[data-cancel-capture]") as HTMLButtonElement).disabled = true;
@@ -2048,35 +2109,14 @@ export function installPageReview(config: {
       capturingSelection = capture;
       pins();
       const settings = await currentContextSettings();
-      const result = await rpc(
-        "capture",
-        {
-          capture: captureContext(capture, targets, settings),
-          ...(appending
-            ? frameKind === "draft"
-              ? { draftId: activeToken }
-              : { id: activeToken, editOriginal: frameEditingOriginal }
-            : {}),
-        },
-        (area) => {
-          if (appending || generation !== panelGeneration || preview) return;
-          const image = document.createElement("img");
-          image.className = "capture-preview";
-          image.alt = "Captured selection";
-          image.hidden = true;
-          image.onload = () => {
-            if (!image.isConnected) return;
-            image.hidden = false;
-            status.textContent = "Preparing review editor…";
-          };
-          image.src =
-            config.reviewUrl +
-            "/api/attachment?ref=" +
-            encodeURIComponent(area);
-          content.append(image);
-          preview = image;
-        },
-      );
+      const result = await rpc("capture", {
+        capture: captureContext(capture, targets, settings),
+        ...(appending
+          ? frameKind === "draft"
+            ? { draftId: activeToken }
+            : { id: activeToken, editOriginal: frameEditingOriginal }
+          : {}),
+      });
       if (generation !== panelGeneration) {
         if (result.draftId)
           void rpc("discard", { draftId: result.draftId }).catch(() => {});
@@ -2087,13 +2127,30 @@ export function installPageReview(config: {
       else {
         if (typeof result.draftId !== "string" || !result.draftId)
           throw new Error("The page capture did not return a draft.");
-        showFrame("draft", result.draftId, preview);
+        dock.hidden = false;
+        concealDock(true);
+        $(".head b").textContent = "New web note";
+        minimize(false);
+        showFrame("draft", result.draftId);
         showEvidence(result.web);
+        preparationTimer = setTimeout(
+          () =>
+            failPreparedNote(
+              "The review editor did not finish preparing the captured note.",
+            ),
+          30_000,
+        );
       }
     } catch (e) {
       if (generation !== panelGeneration) return;
-      status.remove();
-      preview?.remove();
+      if (!appending) {
+        preparingInitialNote = false;
+        clearTimeout(preparationTimer);
+        preparationTimer = undefined;
+        concealDock(false);
+        dock.hidden = false;
+        $(".head b").textContent = "New web note";
+      }
       minimize(false);
       error(e);
       const retry = document.createElement("button");
@@ -2105,8 +2162,8 @@ export function installPageReview(config: {
       };
       content.append(retry);
     } finally {
-      busy = false;
       if (generation === panelGeneration) {
+        busy = false;
         ($("[data-cancel-capture]") as HTMLButtonElement).disabled = false;
         finishAddCapture();
         capturingSelection = null;
@@ -2195,6 +2252,13 @@ export function installPageReview(config: {
           web: pendingWeb,
           ...(pendingReply ? { reply: true, draftId: replyDraftId } : {}),
         });
+      if (frameKind === "draft" && !preparingInitialNote)
+        tellFrame("note-reveal");
+    } else if (
+      message.action === "note-ready" &&
+      typeof message.screenshotLoaded === "boolean"
+    ) {
+      revealPreparedNote(message.screenshotLoaded);
     } else if (
       message.action === "remove-selection" &&
       Number.isSafeInteger(message.index) &&
@@ -2233,11 +2297,14 @@ export function installPageReview(config: {
       event.effectiveDirective === "frame-src" &&
       event.blockedURI.startsWith(reviewOrigin)
     )
-      error(
-        new Error(
-          "This page blocks the review editor in a frame. Open Review to continue.",
-        ),
-      );
+      if (preparingInitialNote)
+        failPreparedNote("This page blocks the review editor in a frame.");
+      else
+        error(
+          new Error(
+            "This page blocks the review editor in a frame. Open Review to continue.",
+          ),
+        );
   });
   function locateArea(c: any) {
     const candidates = (c.selections || []).filter(
@@ -3000,7 +3067,22 @@ export function installPageReview(config: {
         outline.style.display = "none";
       }
       if (e.key === "Escape") {
-        if (addingCapture) {
+        if (preparingInitialNote) {
+          if (activeToken && frameKind === "draft") close(true);
+          else {
+            panelGeneration++;
+            preparingInitialNote = false;
+            preparationRetry = undefined;
+            busy = false;
+            clearTimeout(preparationTimer);
+            preparationTimer = undefined;
+            capturingSelection = null;
+            ($("[data-cancel-capture]") as HTMLButtonElement).disabled = false;
+            clearSelections();
+          }
+          stop(e);
+          return;
+        } else if (addingCapture) {
           if (!busy) finishAddCapture();
         } else if (expanded) hideTools();
         else if (selected.length) clearSelections();
@@ -3073,6 +3155,7 @@ export function installPageReview(config: {
     interactionEvents.length = 0;
     lifecycle.abort();
     clearInterval(refreshTimer);
+    clearTimeout(preparationTimer);
     for (const key of notifications.keys()) dismissNotification(key);
     cancelAnimationFrame(pinsFrame);
     for (const call of pending.values()) {
@@ -3105,9 +3188,6 @@ export function installPageReview(config: {
       lastReply = Date.now();
       if (result.ok) call.resolve(result.value);
       else call.reject(new Error(result.error));
-    },
-    preview(seq: number, area: string) {
-      pending.get(seq)?.preview?.(area);
     },
     privacyState() {
       return { active: redactions.length > 0 };

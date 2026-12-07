@@ -126,7 +126,9 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
       const mode = (value: string) =>
         click(`document.querySelector('[data-playground-mode="${value}"]')`);
       async function capture() {
-        await until(`!!${b}.querySelector('iframe')`);
+        await until(
+          `!!${b}.querySelector('iframe') && !${b}.querySelector('.dock').hidden && getComputedStyle(${b}.querySelector('.dock')).visibility==='visible'`,
+        );
         const id = await js(
           `new URL(${b}.querySelector('iframe').src).searchParams.get('ui-draft')`,
         );
@@ -185,7 +187,9 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
 
       await mode("example");
       await click("document.querySelector('#workspace-card h2')");
-      await until(`!!${a}.querySelector('iframe')`);
+      await until(
+        `!!${a}.querySelector('iframe') && !${a}.querySelector('.dock').hidden && getComputedStyle(${a}.querySelector('.dock')).visibility==='visible'`,
+      );
       const frameUrl = await js(`${a}.querySelector('iframe').src`);
       const card = `${a}.querySelector('.dock')`;
       const cardBounds = await bounds(card);
@@ -236,10 +240,10 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
       expect(selectedNestedScroll).toBeGreaterThan(0);
       const scrolledBounds = await bounds(scrolledTarget);
       await click(scrolledTarget);
-      const preview = `${b}.querySelector('img[alt="Captured selection"]')`;
-      await until(`${preview}?.naturalWidth > 0 && !${preview}.hidden`);
-      expect(await js(`${b}.querySelector('iframe') === null`)).toBe(true);
       await until("typeof finishScrolledCapture === 'function'");
+      expect(await js(`${b}.querySelector('.dock').hidden`)).toBe(true);
+      expect(await js(`${b}.querySelector('iframe') === null`)).toBe(true);
+      expect(await js(`${b}.querySelector('.capture-preview')`)).toBeNull();
       await js("finishScrolledCapture()");
       const scrolledCapture = await capture();
       expect(scrolledCapture.rect).toEqual(scrolledBounds);

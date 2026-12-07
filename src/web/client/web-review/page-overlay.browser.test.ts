@@ -29,11 +29,27 @@ browserTest(
           return new Response(script, {
             headers: { "content-type": "text/javascript" },
           });
-        if (url.searchParams.has("ui-draft") || url.searchParams.has("ui-note"))
+        if (
+          url.searchParams.has("ui-draft") ||
+          url.searchParams.has("ui-note")
+        ) {
+          const token =
+            url.searchParams.get("ui-draft") ||
+            url.searchParams.get("ui-note") ||
+            "";
           return new Response(
-            '<!doctype html><textarea id="draft"></textarea>',
+            `<!doctype html><textarea id="draft"></textarea><script>
+              const token=${JSON.stringify(token)};
+              const tell=(action,values={})=>parent.postMessage({type:'lcr:ui',token,action,...values},location.origin);
+              addEventListener('message',event=>{
+                if(event.source!==parent||event.origin!==location.origin||event.data?.token!==token)return;
+                if(event.data.action==='evidence')tell('note-ready',{screenshotLoaded:true});
+              });
+              tell('ready');
+            </script>`,
             { headers: { "content-type": "text/html" } },
           );
+        }
         return new Response(
           `<!doctype html><style>
         body{margin:0;height:2000px;font:16px Arial}#parent{position:absolute;left:80px;top:100px;padding:24px;display:flex;gap:17px;align-items:center;background:rgb(240,240,240)}
@@ -113,14 +129,20 @@ browserTest(
       await loaded.promise;
       off();
       const js = async (expression: string) => {
-        const result = await send("Runtime.evaluate", {
-          expression,
-          returnByValue: true,
-          awaitPromise: true,
-        });
-        if (result.exceptionDetails)
-          throw new Error(JSON.stringify(result.exceptionDetails));
-        return result.result.value;
+        try {
+          const result = await send("Runtime.evaluate", {
+            expression,
+            returnByValue: true,
+            awaitPromise: true,
+          });
+          if (result.exceptionDetails)
+            throw new Error(JSON.stringify(result.exceptionDetails));
+          return result.result.value;
+        } catch (error) {
+          throw new Error(`Runtime.evaluate failed for: ${expression}`, {
+            cause: error,
+          });
+        }
       };
       const until = (condition: string) =>
         js(`(()=>{
@@ -283,9 +305,29 @@ browserTest(
       expect(await js(`${root}.querySelector('.bar').hidden`)).toBe(true);
 
       await mode("point");
+      await js("window.holdCapture=true");
+      await click(at);
+      await until("typeof window.releaseCapture==='function'");
+      expect(await js(`${root}.querySelector('.dock').hidden`)).toBe(true);
+      expect(await js(`${root}.querySelector('iframe')`)).toBeNull();
+      expect(await js(`${root}.querySelector('.capture-preview')`)).toBeNull();
+      await press("Escape", "Escape");
+      expect(await js(`${root}.querySelector('.dock').hidden`)).toBe(true);
+      await js(
+        "window.holdCapture=false;window.releaseCapture();delete window.releaseCapture",
+      );
+      await until("requests.some(request=>request.action==='discard')");
+      await js(
+        "requests.splice(0,requests.length,...requests.filter(request=>request.action!=='capture'))",
+      );
+      expect(await js(`${root}.querySelector('iframe')`)).toBeNull();
+
       await click(at);
       await until(
         `${root}.querySelector('iframe')?.contentDocument?.querySelector('#draft')`,
+      );
+      await until(
+        `${root}.querySelector('.dock').hidden===false && getComputedStyle(${root}.querySelector('.dock')).visibility==='visible'`,
       );
       const live = (await captures())[0];
       expect(live.mode).toBe("point");

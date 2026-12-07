@@ -483,10 +483,7 @@ export function createWebReview(options: WebReviewOptions) {
       ? saveWebContext(options.repoRoot, options.outDir, metadata, extras)
       : metadata;
   }
-  async function screenshot(
-    input: any,
-    preview?: (area: string) => void,
-  ): Promise<WebCapture> {
+  async function screenshot(input: any): Promise<WebCapture> {
     const settings = { ...contextSettings };
     if (input.contextSettings && typeof input.contextSettings === "object") {
       const captured = settingsSnapshot(input.contextSettings);
@@ -596,7 +593,6 @@ export function createWebReview(options: WebReviewOptions) {
         page: attachRef(pageName),
         area: attachRef(areaName),
       };
-      preview?.(capture.area);
       return capture;
     });
     if (!settings.aiContext) return stored;
@@ -642,11 +638,7 @@ export function createWebReview(options: WebReviewOptions) {
       reply: true as const,
     };
   }
-  async function action(
-    name: string,
-    payload: any,
-    preview?: (area: string) => void,
-  ) {
+  async function action(name: string, payload: any) {
     if (name === "context-settings") return { ...contextSettings };
     if (name === "page-status") return { theme };
     if (name === "notes")
@@ -774,10 +766,7 @@ export function createWebReview(options: WebReviewOptions) {
       const draft = hasDraft ? drafts.get(payload.draftId)! : null;
       if (draft && (draft.additional?.length ?? 0) >= 100)
         throw new Error("This note already has 100 additional selections.");
-      const capture = await screenshot(
-        payload.capture,
-        hasDraft || hasNote ? undefined : preview,
-      );
+      const capture = await screenshot(payload.capture);
       if (hasDraft) {
         const web: WebReview = draft ?? { before: capture, after: [] };
         if (draft) (web.additional ??= []).push(capture);
@@ -1044,21 +1033,7 @@ export function createWebReview(options: WebReviewOptions) {
               try {
                 result = {
                   ok: true,
-                  value: await action(
-                    message.action,
-                    message.payload || {},
-                    (area) => {
-                      if (
-                        context !== contextId ||
-                        attachedSession !== sessionId
-                      )
-                        return;
-                      void evaluate(
-                        `globalThis[${JSON.stringify(key)}]?.preview(${message.seq},${JSON.stringify(area)})`,
-                        context,
-                      ).catch(() => {});
-                    },
-                  ),
+                  value: await action(message.action, message.payload || {}),
                 };
               } catch (error) {
                 result = {

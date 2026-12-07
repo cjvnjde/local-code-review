@@ -3962,15 +3962,34 @@ test("live page capture grows notes without moving the page and opens drawings a
   const address = app.address() as { port: number };
   const appUrl = `http://127.0.0.1:${address.port}/`;
   const profile = path.join(root, "chrome-profile");
+  const screenshotPath = (name: string) =>
+    path.join(tmpdir(), `lcr-f1-${process.pid}-${name}.png`);
   const context = await chromium.launchPersistentContext(profile, {
     channel: "chrome",
     headless: true,
     args: ["--remote-debugging-port=0"],
     viewport: { width: 1200, height: 900 },
   });
+  let releaseAttachment = () => {};
+  let pauseAttachment = () => {};
+  let holdAttachment = true;
+  const attachmentPaused = new Promise<void>((resolve) => {
+    pauseAttachment = resolve;
+  });
+  const attachmentReleased = new Promise<void>((resolve) => {
+    releaseAttachment = resolve;
+  });
   try {
     const target = await context.newPage();
     await target.goto(appUrl);
+    await target.route("**/api/attachment?ref=*", async (route) => {
+      if (holdAttachment) {
+        holdAttachment = false;
+        pauseAttachment();
+        await attachmentReleased;
+      }
+      await route.continue();
+    });
     await launch([
       "--web",
       appUrl,
@@ -3995,11 +4014,66 @@ test("live page capture grows notes without moving the page and opens drawings a
       };
       requestAnimationFrame(record);
     });
-    await target.locator("#target").click();
     const frame = target.frameLocator('iframe[title="New visual review note"]');
+    const iframe = target.locator('iframe[title="New visual review note"]');
+    const dock = target.locator(".dock");
+    const input = frame.locator('textarea[aria-label="Note text"]');
+    const evidence = frame.locator('[aria-label="Evidence and attachments"]');
+    const stagedSave = frame.locator("button").filter({ hasText: "Save note" });
+    const primaryCaptureImage = evidence.locator("img").first();
+    await target.locator("#target").click();
+    await attachmentPaused;
+    await expect(dock).toBeHidden();
+    await expect(iframe).toBeAttached();
+    await expect(input).toHaveCount(1);
+    await expect(evidence).toHaveCount(1);
+    await expect(stagedSave).toHaveCount(1);
+    expect(
+      await primaryCaptureImage.evaluate((image) => {
+        const img = image as HTMLImageElement;
+        return img.complete && img.naturalWidth > 0;
+      }),
+    ).toBe(false);
+    await expect(input).not.toBeFocused();
+    expect(
+      await target.evaluate(() => document.activeElement?.tagName),
+    ).not.toBe("IFRAME");
+    await target.keyboard.press("Escape");
+    await expect(dock).toBeHidden();
+    await expect(iframe).toHaveCount(0);
+    releaseAttachment();
+    await target.locator("#target").click();
     await expect(
       frame.getByRole("textbox", { name: "Note text" }),
     ).toBeVisible();
+    await expect(evidence).toBeVisible();
+    await expect(stagedSave).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(evidence.getByText("Capture details")).toBeVisible();
+    await expect
+      .poll(() =>
+        primaryCaptureImage.evaluate((image) => {
+          const img = image as HTMLImageElement;
+          return img.complete && img.naturalWidth > 0;
+        }),
+      )
+      .toBe(true);
+    await target.keyboard.type("Focus restored");
+    await expect(input).toHaveValue("Focus restored");
+    await iframe.evaluate((element) => {
+      const editor = element as HTMLIFrameElement;
+      const reloaded = new Promise<void>((resolve) =>
+        editor.addEventListener("load", () => resolve(), { once: true }),
+      );
+      editor.setAttribute("src", editor.src);
+      return reloaded;
+    });
+    await expect(input).toHaveValue("Focus restored");
+    await expect(input).toBeFocused();
+    await input.press("End");
+    await target.keyboard.type(" after reload");
+    await expect(input).toHaveValue("Focus restored after reload");
+    await input.fill("");
     const scrollPositions = await target.evaluate(() => {
       (window as any).captureScrollFinished = true;
       return (window as any).captureScrollPositions as number[];
@@ -4009,15 +4083,6 @@ test("live page capture grows notes without moving the page and opens drawings a
     expect(
       Math.max(...scrollPositions) - Math.min(...scrollPositions),
     ).toBeLessThanOrEqual(1);
-    const iframe = target.locator('iframe[title="New visual review note"]');
-    const input = frame.getByRole("textbox", {
-      name: "Note text",
-      exact: true,
-    });
-    const evidence = frame.getByRole("region", {
-      name: "Evidence and attachments",
-    });
-    const dock = target.locator(".dock");
     const save = frame.getByRole("button", { name: "Save note", exact: true });
     // Captured evidence is unsaved work even before the reviewer types a body.
     await input.press("Escape");
@@ -4102,7 +4167,7 @@ test("live page capture grows notes without moving the page and opens drawings a
     await input.fill("Keep this draft through fullscreen previews");
     await expect.poll(() => dock.boundingBox()).toEqual(initialDock);
     await composerAtBottom();
-    await target.screenshot({ path: "/tmp/lcr-web-composer.png" });
+    await target.screenshot({ path: screenshotPath("composer") });
     const panel = (await iframe.boundingBox())!;
     const triage = target.getByRole("combobox", {
       name: "Note triage",
@@ -4135,7 +4200,7 @@ test("live page capture grows notes without moving the page and opens drawings a
     await expect
       .poll(async () => (await iframe.boundingBox())!.height)
       .toBe(900);
-    await target.screenshot({ path: "/tmp/lcr-web-drawing-header.png" });
+    await target.screenshot({ path: screenshotPath("drawing-header") });
     await drawing
       .getByRole("button", { name: "Close drawing editor", exact: true })
       .click();
@@ -4175,7 +4240,7 @@ test("live page capture grows notes without moving the page and opens drawings a
       canvas.y + canvas.height / 2 + 25,
     );
     await target.mouse.up();
-    await target.screenshot({ path: "/tmp/lcr-web-drawing-header.png" });
+    await target.screenshot({ path: screenshotPath("drawing-header") });
     await drawing
       .getByRole("button", { name: "Use drawing", exact: true })
       .click();
@@ -4261,7 +4326,7 @@ test("live page capture grows notes without moving the page and opens drawings a
       target.getByText("Could not save note", { exact: true }),
     ).toBeVisible();
     await expect(input).toHaveValue("Increase this checkout target size.");
-    await target.screenshot({ path: "/tmp/lcr-web-notification.png" });
+    await target.screenshot({ path: screenshotPath("notification") });
     await frame.getByRole("button", { name: "Save note", exact: true }).click();
     await expect(
       target.locator('iframe[title="New visual review note"]'),
@@ -4353,6 +4418,7 @@ test("live page capture grows notes without moving the page and opens drawings a
       card.getByRole("slider", { name: "Comparison wipe", exact: true }),
     ).toBeVisible();
   } finally {
+    releaseAttachment();
     await stop();
     await context.close();
     await new Promise<void>((resolve) => app.close(() => resolve()));

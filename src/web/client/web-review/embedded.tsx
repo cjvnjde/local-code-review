@@ -49,6 +49,8 @@ export function EmbeddedReview({
   const [busy, setBusy] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [minimumHeight, setMinimumHeight] = useState(0);
+  const [initialCaptureRevealed, setInitialCaptureRevealed] =
+    useState(!draftId);
   const headerAction = useAction();
   const mutateHeader = headerAction.mutate;
   const client = useQueryClient();
@@ -63,6 +65,7 @@ export function EmbeddedReview({
   });
   const latest = useRef(draft);
   const content = useRef<HTMLDivElement>(null);
+  const initialNoteReady = useRef(false);
   latest.current = draft;
   const headerBusy = useRef(false);
   headerBusy.current = busy || capturing || headerAction.isPending;
@@ -98,6 +101,56 @@ export function EmbeddedReview({
     observer.observe(element);
     return () => observer.disconnect();
   }, [origin, tell]);
+  const initialEvidence =
+    draft?.kind === "note" ? draft.comment.web : undefined;
+  useEffect(() => {
+    if (
+      !draftId ||
+      draftId !== embedToken ||
+      !initialEvidence ||
+      initialNoteReady.current
+    )
+      return;
+    const element = content.current;
+    const editor = element?.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Note text"]',
+    );
+    const evidenceRegion = element?.querySelector(
+      '[aria-label="Evidence and attachments"]',
+    );
+    if (!editor || !evidenceRegion) return;
+    const announce = (screenshotLoaded: boolean) => {
+      if (initialNoteReady.current) return;
+      initialNoteReady.current = true;
+      const height = content.current?.getBoundingClientRect().height;
+      if (height !== undefined && Number.isFinite(height))
+        tell("content-size", { height: Math.ceil(height) });
+      tell("note-ready", { screenshotLoaded });
+    };
+    if (!initialEvidence.before.area) {
+      announce(true);
+      return;
+    }
+    const image = evidenceRegion.querySelector("img");
+    if (!image) {
+      announce(false);
+      return;
+    }
+    image.loading = "eager";
+    image.decoding = "sync";
+    const loaded = () => announce(image.naturalWidth > 0);
+    const failed = () => announce(false);
+    image.addEventListener("load", loaded);
+    image.addEventListener("error", failed);
+    if (image.complete) {
+      if (image.naturalWidth > 0) loaded();
+      else failed();
+    }
+    return () => {
+      image.removeEventListener("load", loaded);
+      image.removeEventListener("error", failed);
+    };
+  }, [initialEvidence, tell]);
   useEffect(() => {
     const preview = () => {
       tell("image-preview", {
@@ -114,6 +167,8 @@ export function EmbeddedReview({
         return;
       if (event.data.action === "capturing")
         setCapturing(event.data.busy === true);
+      if (event.data.action === "note-reveal" && draftId === embedToken)
+        setInitialCaptureRevealed(true);
       if (
         event.data.action === "layout" &&
         Number.isFinite(event.data.minimumHeight) &&
@@ -190,6 +245,14 @@ export function EmbeddedReview({
     tell,
   ]);
   useEffect(() => {
+    if (!draftId || draftId !== embedToken || !initialCaptureRevealed) return;
+    const editor = content.current?.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Note text"]',
+    );
+    if (!editor) return;
+    editor.focus({ preventScroll: true });
+  }, [initialCaptureRevealed]);
+  useEffect(() => {
     tell("dirty", {
       dirty: !!draft && draftChanged(draft),
       saving: busy || capturing,
@@ -230,6 +293,7 @@ export function EmbeddedReview({
         ref={content}
         className="flex flex-col bg-background text-foreground"
         style={{ minHeight: minimumHeight }}
+        inert={!!draftId && draftId === embedToken && !initialCaptureRevealed}
       >
         {draft && (
           <DraftReviewNotice
