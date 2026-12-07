@@ -165,8 +165,10 @@ and continuous reading. Editor lifecycle rules belong there rather than in a
 separate live-editor skill.
 
 Use `$orchestrate` to delegate a change, acceptance check, QA run or review to
-native Codex workers using the session's OpenAI model. Use `$deep-review` for an
-independent review of a branch or working tree. Both skills live in this checkout.
+native Codex workers. Each [role file](../.agents/skills/orchestrate/assets/roles/)
+sets that worker's OpenAI model, reasoning effort and instructions. Edit the role
+file to tune future dispatches. Use `$deep-review` for an independent review of
+a branch or working tree.
 
 The [design skill](../.agents/skills/quiet-workspace-design/SKILL.md) remains the
 single description of the visual language, action placement, note/editor
