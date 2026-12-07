@@ -1,0 +1,6 @@
+# Project defaults. <checkout>/.orchestrate.conf overrides individual keys.
+review=deep-review
+qa=ui-testing
+base=origin/main
+# Seconds for one native wait_agent call.
+wait_max=60

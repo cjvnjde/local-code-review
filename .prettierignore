@@ -5,6 +5,7 @@ coverage/
 test-results/
 playwright-report/
 .review/
+.orchestrate/
 bun.lock
 # Standalone binaries and image evidence are not source formatting inputs.
 lcr

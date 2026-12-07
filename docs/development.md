@@ -167,8 +167,10 @@ separate live-editor skill.
 Use `$orchestrate` to delegate a change, acceptance check, QA run or review to
 native Codex workers. Each [role file](../.agents/skills/orchestrate/assets/roles/)
 sets that worker's OpenAI model, reasoning effort and instructions. Edit the role
-file to tune future dispatches. Use `$deep-review` for an independent review of
-a branch or working tree.
+file to tune future dispatches. The [job scripts](../.agents/skills/orchestrate/assets/jobs/)
+run fixed commands and save their logs and verdicts in the run directory.
+`bash .agents/skills/orchestrate/scripts/agents.sh jobs` lists them.
+Use `$deep-review` for an independent review of a branch or working tree.
 
 The [design skill](../.agents/skills/quiet-workspace-design/SKILL.md) remains the
 single description of the visual language, action placement, note/editor
