@@ -70,6 +70,7 @@ browserTest(
           const message=JSON.parse(encoded);requests.push(message);
           let value={};
           if(message.action==='notes')value={notes:window.savedNotes||[]};
+          if(message.action==='capture-identity')value={url:location.href,revision:0};
           if(message.action==='context-settings')value=window.contextSettings||{aiContext:false,contextHtml:false,contextFullPage:false,contextDiagnostics:false};
           if(message.action==='capture'){
             const capture=message.payload.capture;
@@ -201,6 +202,25 @@ browserTest(
             code,
             modifiers,
           });
+      };
+      const activate = async (key: string, code: string) => {
+        const virtualKeyCode = key === "Enter" ? 13 : 32;
+        await send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key,
+          code,
+          text: key === "Enter" ? "\r" : " ",
+          unmodifiedText: key === "Enter" ? "\r" : " ",
+          windowsVirtualKeyCode: virtualKeyCode,
+          nativeVirtualKeyCode: virtualKeyCode,
+        });
+        await send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key,
+          code,
+          windowsVirtualKeyCode: virtualKeyCode,
+          nativeVirtualKeyCode: virtualKeyCode,
+        });
       };
       const at = await center("#target");
       const pressed = (selector: string) =>
@@ -727,6 +747,13 @@ browserTest(
       expect(await js("clicks")).toBe(2);
 
       await mode("element");
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'area-icon-anchor-test';
+        work.style.cssText = 'position:fixed;left:64px;top:332px';
+        work.innerHTML = '<button aria-label="Remove" style="width:48px;height:48px;padding:8px"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 6h16M9 6V4h6v2m-9 0 1 14h10l1-14"/></svg></button>';
+        document.body.append(work);
+      }`);
       await js("window.holdCapture=true");
       const area = { x: 20, y: 300, width: 180, height: 90 };
       await mouse("mouseMoved", { x: area.x, y: area.y });
@@ -750,8 +777,37 @@ browserTest(
       await until(
         `${root}.querySelector('iframe')?.contentDocument?.querySelector('#draft')`,
       );
-      expect((await captures()).at(-1).rect).toEqual(area);
+      const capturedArea = (await captures()).at(-1);
+      expect(capturedArea.rect).toEqual(area);
+      const iconAnchor = capturedArea.selections.find(
+        (selection: any) =>
+          selection.element.tag === "button" &&
+          selection.element.attributes["aria-label"] === "Remove",
+      );
+      expect(iconAnchor?.element).toMatchObject({ text: "", tag: "button" });
       expect(await js(`${root}.querySelectorAll('.draft-pin').length`)).toBe(1);
+      await js(
+        `window.savedNotes = [{id:'area-icon-anchor-note',body:'Track the icon area',web:{before:${JSON.stringify(capturedArea)},after:[]}}]`,
+      );
+      await mode("browse");
+      await mode("element");
+      const areaIconPin = `${root}.querySelector('[aria-label="UI note 1: Track the icon area"]')`;
+      await until(`!!${areaIconPin}`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.savedNotes[0].web.before).then(()=>true,()=>false)",
+        ),
+      ).toBe(true);
+      await js(`{
+        document.querySelector('#area-icon-anchor-test').innerHTML = '<button aria-label="Remove" style="width:48px;height:48px;padding:8px"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 6h16M9 6V4h6v2m-9 0 1 14h10l1-14"/></svg></button>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${areaIconPin} === null`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.savedNotes[0].web.before).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
       await js(`window.savedFrame=${root}.querySelector('iframe');
         window.closedFrameMessages=[];
         savedFrame.contentWindow.addEventListener('message',event=>closedFrameMessages.push(event.data));`);
@@ -779,6 +835,9 @@ browserTest(
       await js("window.scrollTo(0,0)");
 
       // New evidence is bounded, opt-in, and never includes editable values or event payloads.
+      await mode("browse");
+      await js("window.savedNotes = []");
+      await mode("element");
       await mode("browse");
       await js(`window.contextSettings={aiContext:true,contextHtml:false,contextFullPage:false,contextDiagnostics:true};
         window.overlay.configureContext(window.contextSettings);
@@ -877,6 +936,7 @@ browserTest(
         "build-after",
       );
       await control("[data-close]");
+      await until(`${root}.querySelector('.dock').hidden`);
       await mode("browse");
       await js(`window.savedNotes=[{id:'target-note',body:'Target note',web:{before:requests.filter(r=>r.action==='capture').at(-1).payload.capture,after:[]}}];
         window.overlay.focus('target-note')`);
@@ -1104,6 +1164,319 @@ browserTest(
         "document.querySelector('#remount-test').remove(); window.savedNotes = [];",
       );
 
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'generic-label-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button aria-label="Remove" style="height:40px">Remove Alpha</button>';
+        document.body.append(work);
+        window.savedNotes = [{id:'generic-label-note',body:'Track Remove Alpha',web:{before:{
+          mode:'element',url:location.href,selector:'#generic-label-test button[aria-label="Remove"]',
+          element:{tag:'button',attributes:{'aria-label':'Remove'},text:'Remove Alpha'}
+        },after:[]}}];
+      }`);
+      const genericLabelPin = `${root}.querySelector('[aria-label="UI note 1: Track Remove Alpha"]')`;
+      await until(`!!${genericLabelPin}`);
+      await js(`{
+        const work = document.querySelector('#generic-label-test');
+        work.innerHTML = '<article><button aria-label="Remove" style="height:40px">Remove Beta</button></article>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${genericLabelPin} === null`);
+      await js(
+        "document.querySelector('#generic-label-test').remove(); window.savedNotes = [];",
+      );
+
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'generic-title-text-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button aria-label="Remove" title="Remove" style="height:40px">Remove Alpha</button>';
+        document.body.append(work);
+        window.genericTitleCapture = {mode:'element',url:location.href,selector:'#generic-title-text-test > button[aria-label="Remove"]',element:{tag:'button',attributes:{'aria-label':'Remove',title:'Remove'},text:'Remove Alpha'}};
+        window.savedNotes = [{id:'generic-title-text-note',body:'Track the named action',web:{before:window.genericTitleCapture,after:[]}}];
+      }`);
+      const genericTitlePin = `${root}.querySelector('[aria-label="UI note 1: Track the named action"]')`;
+      await until(`!!${genericTitlePin}`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.genericTitleCapture).then(()=>true,()=>false)",
+        ),
+      ).toBe(true);
+      await js(`{
+        const work = document.querySelector('#generic-title-text-test');
+        work.innerHTML = '<button aria-label="Remove" title="Remove" style="height:40px">Remove Beta</button>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${genericTitlePin} === null`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.genericTitleCapture).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      await js(`{
+        const work = document.querySelector('#generic-title-text-test');
+        work.innerHTML = '<article><button aria-label="Remove" title="Remove" style="height:40px">Remove Beta</button></article>';
+      }`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.genericTitleCapture).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      await js(
+        "document.querySelector('#generic-title-text-test').remove(); window.savedNotes = [];",
+      );
+
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'generic-empty-label-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button aria-label="Remove" title="Remove Alpha" style="height:40px"></button>';
+        document.body.append(work);
+        window.textlessCapture = {mode:'element',url:location.href,selector:'#generic-empty-label-test > button[aria-label="Remove"]',element:{tag:'button',attributes:{'aria-label':'Remove',title:'Remove Alpha'},text:''}};
+        window.savedNotes = [{id:'generic-empty-label-note',body:'Track the icon action',web:{before:window.textlessCapture,after:[]}}];
+      }`);
+      const genericEmptyLabelPin = `${root}.querySelector('[aria-label="UI note 1: Track the icon action"]')`;
+      await until(`!!${genericEmptyLabelPin}`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.textlessCapture).then(()=>true,()=>false)",
+        ),
+      ).toBe(true);
+      await js(
+        "document.querySelector('#generic-empty-label-test button').title='Remove Beta';window.dispatchEvent(new Event('scroll'))",
+      );
+      await until(`${genericEmptyLabelPin} === null`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.textlessCapture).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      await js(`{
+        const work = document.querySelector('#generic-empty-label-test');
+        window.textlessFallbackCapture = {mode:'element',url:location.href,selector:'#generic-empty-label-test > button[aria-label="Remove"]',element:{tag:'button',attributes:{'aria-label':'Remove'},text:''}};
+        work.innerHTML = '<article><button aria-label="Remove" style="height:40px"></button></article>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.textlessFallbackCapture).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      await js(
+        "document.querySelector('#generic-empty-label-test').remove(); window.savedNotes = [];",
+      );
+
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'stable-empty-remount-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button id="stable-remove" aria-label="Remove" style="height:40px"></button>';
+        document.body.append(work);
+        window.stableCapture = {mode:'element',url:location.href,selector:'#stable-empty-remount-test > button#stable-remove',element:{tag:'button',attributes:{id:'stable-remove','aria-label':'Remove'},text:''}};
+        window.savedNotes = [{id:'stable-empty-remount-note',body:'Track the stable action',web:{before:window.stableCapture,after:[]}}];
+      }`);
+      const stableEmptyRemountPin = `${root}.querySelector('[aria-label="UI note 1: Track the stable action"]')`;
+      await until(`!!${stableEmptyRemountPin}`);
+      await js(`{
+        const work = document.querySelector('#stable-empty-remount-test');
+        work.innerHTML = '<article style="margin-top:20px"><button id="stable-remove" aria-label="Remove" style="height:40px"></button></article>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await settledLayout();
+      const stablePlacement = await js(`(()=>{
+        const pin = ${stableEmptyRemountPin};
+        const target = document.querySelector('#stable-empty-remount-test button#stable-remove');
+        return {pin:pin?.getBoundingClientRect().y,target:target?.getBoundingClientRect().y};
+      })()`);
+      expect(stablePlacement.pin).toBe(stablePlacement.target);
+      await js(
+        "document.querySelector('#stable-empty-remount-test button#stable-remove').textContent='Remove Beta'",
+      );
+      const relocatedCapture = await js(
+        "window.overlay.prepare(window.stableCapture)",
+      );
+      expect(relocatedCapture.element.text).toBe("Remove Beta");
+      expect(
+        await js(
+          `document.querySelector(${JSON.stringify(relocatedCapture.selector)})?.id === 'stable-remove'`,
+        ),
+      ).toBe(true);
+      await js(
+        "document.querySelector('#stable-empty-remount-test').remove(); window.savedNotes = [];",
+      );
+
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'named-control-remount-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button name="remove-alpha" aria-label="Remove Alpha" title="Remove Alpha" style="height:40px"></button>';
+        document.body.append(work);
+        window.namedControlCapture = {mode:'element',url:location.href,at:new Date().toISOString(),selector:'#named-control-remount-test > button[aria-label="Remove Alpha"]',element:{tag:'button',attributes:{name:'remove-alpha','aria-label':'Remove Alpha',title:'Remove Alpha'},text:'',nameUnique:true}};
+        window.savedNotes = [{id:'named-control-remount-note',body:'Track the named action',web:{before:window.namedControlCapture,after:[]}}];
+      }`);
+      await mode("browse");
+      await mode("element");
+      const namedControlPin = `${root}.querySelector('[aria-label="UI note 1: Track the named action"]')`;
+      await until(`!!${namedControlPin}`);
+      const namedOriginal = await js(
+        "window.overlay.prepare(window.namedControlCapture)",
+      );
+      expect(namedOriginal.element.nameUnique).toBe(true);
+      await js(`{
+        const work = document.querySelector('#named-control-remount-test');
+        work.innerHTML = '<article style="margin-top:24px"><button name="remove-alpha" aria-label="Remove Alpha" title="Remove Alpha" style="height:40px"></button></article>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await settledLayout();
+      const namedPlacement = await js(`(()=>{
+        const pin = ${namedControlPin};
+        const target = document.querySelector('#named-control-remount-test button[name="remove-alpha"]');
+        return {pin:pin?.getBoundingClientRect().y,target:target?.getBoundingClientRect().y};
+      })()`);
+      expect(namedPlacement.pin).toBe(namedPlacement.target);
+      const namedRelocation = await js(
+        "window.overlay.prepare(window.namedControlCapture)",
+      );
+      expect(namedRelocation.element.attributes.name).toBe("remove-alpha");
+      expect(namedRelocation.element.nameUnique).toBe(true);
+      expect(
+        await js(
+          `document.querySelector(${JSON.stringify(namedRelocation.selector)})?.getAttribute('name') === 'remove-alpha'`,
+        ),
+      ).toBe(true);
+      await js(`{
+        const work = document.querySelector('#named-control-remount-test');
+        work.insertAdjacentHTML('beforeend', '<button name="remove-alpha" aria-label="Remove Alpha" title="Remove Alpha" style="height:40px"></button>');
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${namedControlPin} === null`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.namedControlCapture).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      await js(
+        "document.querySelector('#named-control-remount-test').remove(); window.savedNotes = [];",
+      );
+      await mode("browse");
+      await mode("element");
+
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'duplicate-name-capture-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button name="action" aria-label="Remove" title="Remove" style="height:40px"></button><button name="action" aria-label="Remove" title="Remove" style="height:40px"></button>';
+        document.body.append(work);
+      }`);
+      const duplicateNameCount = (await captures()).length;
+      await click(
+        await center("#duplicate-name-capture-test button:first-child"),
+      );
+      await until(
+        `requests.filter(r=>r.action==='capture').length===${duplicateNameCount + 1}`,
+      );
+      await until(
+        `${root}.querySelector('.head b').textContent==='New web note'`,
+      );
+      const duplicateNameCapture = (await captures()).at(-1);
+      expect(duplicateNameCapture.element.nameUnique).toBeUndefined();
+      await js(
+        `window.savedNotes = [{id:'duplicate-name-note',body:'Track the first action',web:{before:${JSON.stringify(duplicateNameCapture)},after:[]}}]`,
+      );
+      await mode("browse");
+      await mode("element");
+      const duplicateNamePin = `${root}.querySelector('[aria-label="UI note 1: Track the first action"]')`;
+      await until(`!!${duplicateNamePin}`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.savedNotes[0].web.before).then(()=>true,()=>false)",
+        ),
+      ).toBe(true);
+      await js(`{
+        document.querySelector('#duplicate-name-capture-test button').remove();
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${duplicateNamePin} === null`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.savedNotes[0].web.before).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      const legacyDuplicateNameCapture = {
+        ...duplicateNameCapture,
+        at: new Date(Date.parse(duplicateNameCapture.at) + 1000).toISOString(),
+      };
+      expect(
+        await js(
+          "document.querySelectorAll('#duplicate-name-capture-test button[name=action]').length",
+        ),
+      ).toBe(1);
+      expect(
+        await js(
+          `window.overlay.prepare(${JSON.stringify(legacyDuplicateNameCapture)}).then(()=>false,()=>true)`,
+        ),
+      ).toBe(true);
+      await control("[data-close]");
+      await until(`${root}.querySelector('.dock').hidden`);
+      await js(
+        "document.querySelector('#duplicate-name-capture-test').remove(); window.savedNotes = [];",
+      );
+      await mode("browse");
+      await mode("element");
+
+      // A saved note must retain the captured instance for pins and prepare().
+      await js(`{
+        const work = document.createElement('section');
+        work.id = 'captured-generic-title-test';
+        work.style.cssText = 'position:fixed;top:24px;left:480px';
+        work.innerHTML = '<button aria-label="Remove" title="Remove" style="height:40px"></button>';
+        document.body.append(work);
+      }`);
+      await mode("element");
+      const capturedGenericTitleCount = (await captures()).length;
+      await click(await center("#captured-generic-title-test button"));
+      await until(
+        `requests.filter(r=>r.action==='capture').length===${capturedGenericTitleCount + 1}`,
+      );
+      await until(
+        `${root}.querySelector('.head b').textContent==='New web note'`,
+      );
+      const genericTitleCapture = (await captures()).at(-1);
+      expect(genericTitleCapture.element).toMatchObject({
+        text: "",
+        attributes: { "aria-label": "Remove", title: "Remove" },
+      });
+      await js(
+        `window.savedNotes = [{id:'captured-generic-title-note',body:'Track the generic action',web:{before:${JSON.stringify(genericTitleCapture)},after:[]}}]`,
+      );
+      await mode("browse");
+      await mode("element");
+      const capturedGenericTitlePin = `${root}.querySelector('[aria-label="UI note 1: Track the generic action"]')`;
+      await until(`!!${capturedGenericTitlePin}`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.savedNotes[0].web.before).then(()=>true,()=>false)",
+        ),
+      ).toBe(true);
+      await js(`{
+        const work = document.querySelector('#captured-generic-title-test');
+        work.innerHTML = '<button aria-label="Remove" title="Remove" style="height:40px"></button>';
+        window.dispatchEvent(new Event('scroll'));
+      }`);
+      await until(`${capturedGenericTitlePin} === null`);
+      expect(
+        await js(
+          "window.overlay.prepare(window.savedNotes[0].web.before).then(()=>false,()=>true)",
+        ),
+      ).toBe(true);
+      await js(
+        "document.querySelector('#captured-generic-title-test').remove(); window.savedNotes = [];",
+      );
+      await control("[data-close]");
+      await mode("browse");
+      await mode("element");
+
       // An existing positional capture still locates its row. A stable identity
       // deep in a wide list must also retain its target layout evidence.
       const wideList = await js(`(async () => {
@@ -1137,6 +1510,70 @@ browserTest(
         namedMatched: true,
         hasTarget: true,
       });
+
+      const existingCaptures = (await captures()).length;
+      const clicksBeforeBrowse = await js("clicks");
+      await mode("browse");
+      await js("document.querySelector('#target').focus({preventScroll:true})");
+      expect(await pressed("[data-launcher]")).toBe("false");
+      expect(await js("document.activeElement.id")).toBe("target");
+      await activate("Enter", "Enter");
+      expect(await js("clicks")).toBe(clicksBeforeBrowse + 1);
+      expect((await captures()).length).toBe(existingCaptures);
+
+      await js(
+        `${root}.querySelector('[data-launcher]').focus({preventScroll:true})`,
+      );
+      await press("ArrowDown", "ArrowDown");
+      await until(
+        `${root}.querySelector('[data-mode="element"]')===${root}.activeElement`,
+      );
+      await activate("Enter", "Enter");
+      expect(await pressed("[data-mode='element']")).toBe("true");
+      const focusReviewedButton = async () => {
+        for (let attempt = 0; attempt < 6; attempt++) {
+          if (
+            await js(
+              "document.activeElement===document.querySelector('#target')",
+            )
+          )
+            return;
+          await press("Tab", "Tab", 8);
+        }
+        throw new Error(
+          "Keyboard navigation did not focus the reviewed button.",
+        );
+      };
+      await focusReviewedButton();
+      await activate("Enter", "Enter");
+      await until(
+        `requests.filter(r=>r.action==='capture').length===${existingCaptures + 1}`,
+      );
+      expect(await js("clicks")).toBe(clicksBeforeBrowse + 1);
+      expect((await captures()).at(-1).element.text).toBe("Updated target");
+      await until(
+        `${root}.querySelector('iframe')?.contentDocument?.querySelector('#draft')`,
+      );
+      await js(
+        `${root}.querySelector('iframe').contentDocument.querySelector('#draft').focus()`,
+      );
+      await activate("Enter", "Enter");
+      await js("document.querySelector('#target').click()");
+      expect((await captures()).length).toBe(existingCaptures + 1);
+      await control("[data-close]");
+
+      await js(
+        `${root}.querySelector('[data-launcher]').focus({preventScroll:true})`,
+      );
+      await press("ArrowDown", "ArrowDown");
+      await activate("Enter", "Enter");
+      await focusReviewedButton();
+      await activate(" ", "Space");
+      await until(
+        `requests.filter(r=>r.action==='capture').length===${existingCaptures + 2}`,
+      );
+      expect(await js("clicks")).toBe(clicksBeforeBrowse + 1);
+      await control("[data-close]");
     } finally {
       await chrome?.close();
       server.stop(true);

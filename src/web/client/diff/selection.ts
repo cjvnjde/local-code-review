@@ -6,7 +6,13 @@ import {
   type RefObject,
 } from "react";
 import type { DiffFile, ReviewComment } from "../../../shared/review-types.ts";
-import { excerptOffsets, makeComment } from "./model.ts";
+import {
+  excerptOffsets,
+  makeComment,
+  rowKey,
+  rowKeysBetween,
+  rowRange,
+} from "./model.ts";
 import { itemKey } from "./reading-model.ts";
 
 export interface CodeSelection {
@@ -14,6 +20,9 @@ export interface CodeSelection {
   hash: string;
   from: number;
   to: number;
+  fromKey: string;
+  toKey: string;
+  rowKeys: string[];
   ca?: number;
   cb?: number;
   excerpt?: string;
@@ -39,6 +48,47 @@ function offsetAt(cell: HTMLElement, node: Node, offset: number) {
   range.setEnd(node, offset);
   return range.toString().length;
 }
+
+function selectionForRows(
+  file: DiffFile,
+  from: number,
+  to: number,
+  details: Partial<CodeSelection> = {},
+): CodeSelection {
+  return {
+    path: file.path,
+    hash: file.hash,
+    from,
+    to,
+    fromKey: rowKey(file.rows[from]!),
+    toKey: rowKey(file.rows[to]!),
+    rowKeys: rowKeysBetween(file, from, to),
+    ...details,
+  };
+}
+
+function currentSelection(
+  selection: CodeSelection | null,
+  files: DiffFile[],
+): CodeSelection | null {
+  if (!selection) return null;
+  const file = files.find(
+    (entry) => entry.path === selection.path && entry.hash === selection.hash,
+  );
+  if (!file) return null;
+  const range = rowRange(file, selection.fromKey, selection.toKey);
+  if (!range) return null;
+  const rows = rowKeysBetween(file, range.from, range.to);
+  if (
+    rows.length !== selection.rowKeys.length ||
+    rows.some((key, index) => key !== selection.rowKeys[index])
+  )
+    return null;
+  return range.from === selection.from && range.to === selection.to
+    ? selection
+    : { ...selection, ...range };
+}
+
 export function useCodeSelection(
   pane: RefObject<HTMLDivElement | null>,
   files: DiffFile[],
@@ -53,29 +103,35 @@ export function useCodeSelection(
   { editorOpen, reviewMode }: { editorOpen: boolean; reviewMode: boolean },
 ) {
   const [selection, setSelection] = useState<CodeSelection | null>(null);
+  const alignedSelection = currentSelection(selection, files);
   const [pressed, setPressed] = useState<string | null>(null);
   const press = useRef<Press | null>(null);
   const latest = useRef({
     files,
     submit,
     refine,
-    selection,
+    selection: alignedSelection,
     editorOpen,
     reviewMode,
   });
-  latest.current = { files, submit, refine, selection, editorOpen, reviewMode };
+  latest.current = {
+    files,
+    submit,
+    refine,
+    selection: alignedSelection,
+    editorOpen,
+    reviewMode,
+  };
+  useEffect(() => {
+    if (selection !== alignedSelection) setSelection(alignedSelection);
+  }, [selection, alignedSelection]);
   const clearSelection = useCallback(() => setSelection(null), []);
   useEffect(() => {
     const root = pane.current;
     if (!root) return;
     let frame = 0;
     function paint(current: Press) {
-      setSelection({
-        path: current.file.path,
-        hash: current.file.hash,
-        from: current.from,
-        to: current.to,
-      });
+      setSelection(selectionForRows(current.file, current.from, current.to));
     }
     function locate(x: number, y: number) {
       const current = press.current;
@@ -213,26 +269,19 @@ export function useCodeSelection(
           return;
         }
         if (first && last)
-          setSelection({
-            path: current.file.path,
-            hash: current.file.hash,
-            from: first.index,
-            to: last.index,
-            startOffset: first.offset,
-            endOffset: last.offset,
-            ...(first.index === last.index
-              ? { ca: first.offset, cb: last.offset }
-              : {}),
-          });
+          setSelection(
+            selectionForRows(current.file, first.index, last.index, {
+              startOffset: first.offset,
+              endOffset: last.offset,
+              ...(first.index === last.index
+                ? { ca: first.offset, cb: last.offset }
+                : {}),
+            }),
+          );
         else setSelection(null);
         return;
       }
-      const next = {
-        path: current.file.path,
-        hash: current.file.hash,
-        from: current.from,
-        to: current.to,
-      };
+      const next = selectionForRows(current.file, current.from, current.to);
       let characters;
       if (
         current.cell &&
@@ -381,11 +430,11 @@ export function useCodeSelection(
     };
   }, [pane]);
   return {
-    selection,
+    selection: alignedSelection,
     pressed,
     clearSelection,
     commentOnSelection: (file: DiffFile, index: number) => {
-      const active = selection;
+      const active = alignedSelection;
       if (
         active &&
         active.hash === file.hash &&
@@ -412,20 +461,14 @@ export function useCodeSelection(
         );
       }
       if (submit(makeComment(file, index)) !== false)
-        setSelection({
-          path: file.path,
-          hash: file.hash,
-          from: index,
-          to: index,
-        });
+        setSelection(selectionForRows(file, index, index));
     },
     select: (file: DiffFile, index: number, extend: boolean) => {
       const previous = latest.current.selection;
       const from =
         extend && previous?.path === file.path ? previous.from : index;
       const accepted = latest.current.submit(makeComment(file, from, index));
-      if (accepted !== false)
-        setSelection({ path: file.path, hash: file.hash, from, to: index });
+      if (accepted !== false) setSelection(selectionForRows(file, from, index));
       return accepted;
     },
   };

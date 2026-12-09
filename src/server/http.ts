@@ -4,7 +4,7 @@ import path from "node:path";
 import page from "../web/shell.html";
 import { ATTACH_MAX_BYTES, attachRef } from "../review/attach.ts";
 import { mediaType } from "../git/blob.ts";
-import { fingerprint } from "../git/diff.ts";
+import { DiffSnapshotChangedError, fingerprint } from "../git/diff.ts";
 import { currentBranch } from "../git/commands.ts";
 import type { Hub } from "./events.ts";
 import type { GhostGroup, ReviewInfo } from "../review/history.ts";
@@ -77,9 +77,18 @@ export interface ServerOptions {
   /** `-U` value the diff was produced with; the page needs it to spot a trailing hidden region. */
   context: number;
   getDiff: () => Promise<DiffFile[]>;
-  getContext: (path: string, start: number, end: number) => Promise<DiffRow[]>;
-  /** One side of one file as bytes, for media content a binary diff prints no lines of. */
-  readBlob: (side: "old" | "new", path: string) => Promise<Uint8Array | null>;
+  getContext: (
+    path: string,
+    start: number,
+    end: number,
+    hash?: string,
+  ) => Promise<DiffRow[]>;
+  /** The file entry ties a media read to the Git revisions that produced its diff. */
+  readBlob: (
+    side: "old" | "new",
+    path: string,
+    file?: DiffFile,
+  ) => Promise<Uint8Array | null>;
   /** Keeps exact attachment bytes beside the review and returns their immutable filename. */
   saveAttachment: (
     bytes: Uint8Array,
@@ -704,9 +713,14 @@ function serve(options: ServerOptions, port: number) {
               { status: 400 },
             );
           }
-          return Response.json({
-            rows: await options.getContext(path, start, end),
-          });
+          const hash = url.searchParams.has("hash")
+            ? url.searchParams.get("hash")!
+            : undefined;
+          const rows =
+            hash === undefined
+              ? await options.getContext(path, start, end)
+              : await options.getContext(path, start, end, hash);
+          return Response.json({ rows });
         }
         if (url.pathname === "/api/blob") return blob(options, request, url);
         if (url.pathname === "/api/attach") {
@@ -1054,6 +1068,8 @@ function serve(options: ServerOptions, port: number) {
       } catch (error) {
         if (error instanceof ReviewChangedError)
           return Response.json({ error: error.message }, { status: 409 });
+        if (error instanceof DiffSnapshotChangedError)
+          return Response.json({ error: error.message }, { status: 409 });
         if (
           error instanceof RequestInputError ||
           error instanceof ReviewRoundError
@@ -1115,6 +1131,16 @@ async function blob(
       { error: "That file is not in this diff." },
       { status: 404 },
     );
+  const version = file.mediaHash ?? file.hash;
+  const requestedVersion = url.searchParams.get("hash");
+  if (requestedVersion !== null && requestedVersion !== version)
+    return Response.json(
+      {
+        error:
+          "The media changed since this diff was displayed. Refresh the diff and try again.",
+      },
+      { status: 409 },
+    );
   // A rename moved the file, so its old side is still under the name it had then.
   const from = side === "old" ? (file.from ?? file.path) : file.path;
   const type = mediaType(from);
@@ -1123,20 +1149,24 @@ async function blob(
       { error: "That file is not supported media." },
       { status: 415 },
     );
-  if (side === "old" ? file.status === "added" : file.status === "deleted") {
+  if (
+    side === "old"
+      ? file.status === "added" && !file.from
+      : file.status === "deleted"
+  ) {
     return Response.json(
       { error: `The ${side} side has no such file.` },
       { status: 404 },
     );
   }
-  const tag = `"${file.hash}-${side}"`;
+  const tag = `"${version}-${side}"`;
   if (request.headers.get("if-none-match") === tag) {
     return new Response(null, {
       status: 304,
       headers: { etag: tag, "cache-control": "no-cache" },
     });
   }
-  const bytes = await options.readBlob(side, from);
+  const bytes = await options.readBlob(side, from, file);
   if (!bytes)
     return Response.json(
       { error: "That file could not be read." },

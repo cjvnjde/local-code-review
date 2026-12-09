@@ -38,6 +38,16 @@ export function gapOf(f: any, i: number) {
   if (before == null || before + 1 > after - 1) return null;
   return { from: before + 1, to: after - 1 };
 }
+
+/** Find the hidden new-side range containing a bookmarked line, if it is not displayed yet. */
+export function gapContainingLine(f: any, line: number) {
+  for (let index = 0; index < f.rows.length; index++) {
+    const gap = gapOf(f, index);
+    if (gap && line >= gap.from && (gap.to == null || line <= gap.to))
+      return { index, gap };
+  }
+  return null;
+}
 /** How many lines a gap hides, or null while its far end is unknown. */
 export const gapSize = (g: any) =>
   g && g.to != null ? g.to - g.from + 1 : null;
@@ -131,4 +141,40 @@ export function insertContext(
   delete f.wd;
   delete f.ki; // both cache row indices, which have just shifted
   return rows.length ? at : -1;
+}
+
+/** Insert a small context window around a jump target while leaving gaps on either side. */
+export function insertContextWindow(
+  f: any,
+  i: number,
+  rows: any[],
+  hasMoreAfter: boolean,
+) {
+  const gap = gapOf(f, i);
+  const first = rows[0]?.n;
+  const last = rows.at(-1)?.n;
+  if (
+    !gap ||
+    !rows.length ||
+    first == null ||
+    last == null ||
+    first < gap.from ||
+    (gap.to != null && last > gap.to)
+  )
+    return -1;
+
+  const leadingGap = first > gap.from;
+  if (leadingGap) f.rows.splice(i, 0, { t: "hunk", text: "" });
+  const at = i + Number(leadingGap);
+  f.rows.splice(at, 0, ...rows);
+
+  // The existing hunk becomes the boundary after this window. A short answer on an
+  // open-ended tail means EOF, so only that synthetic boundary should disappear.
+  const boundary = f.rows[at + rows.length];
+  if (gap.to == null && !hasMoreAfter && boundary?.tail)
+    f.rows.splice(at + rows.length, 1);
+
+  delete f.wd;
+  delete f.ki;
+  return at;
 }

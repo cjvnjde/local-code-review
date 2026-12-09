@@ -18,7 +18,7 @@ export interface DiffRow {
 
 export interface DiffFile {
   path: string;
-  /** Where a renamed file was read from, so its old side can still be found. */
+  /** Where a renamed or copied file's old-side content was read from. */
   from?: string;
   status: FileStatus;
   rows: DiffRow[];
@@ -26,6 +26,8 @@ export interface DiffFile {
   removed: number;
   binary?: boolean;
   hash: string;
+  /** Content identity for media whose bytes can change without changing the Git patch text. */
+  mediaHash?: string;
 }
 
 export type NoteStatusKind =

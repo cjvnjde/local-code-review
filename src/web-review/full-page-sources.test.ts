@@ -7,6 +7,9 @@ import { fullPageSources } from "./full-page-sources.ts";
 class SourceBrowser {
   calls: { method: string; params: unknown; session?: string }[] = [];
   source = "body{color:red}";
+  url = "http://localhost/alpha";
+  navigateOnResourceTree = false;
+  stalledResource = "";
   async send<M extends CdpCommand>(
     method: M,
     params?: CdpParams<M>,
@@ -14,31 +17,36 @@ class SourceBrowser {
   ): Promise<CdpResult<M>> {
     this.calls.push({ method, params, session });
     let result: unknown;
-    if (method === "Runtime.evaluate")
-      result = {
-        result: {
-          value: {
-            html: "<!doctype html><html><style>body{margin:0}</style><script>window.inline=1</script></html>",
-            truncated: false,
-            partial: false,
-            inline: [
-              {
-                kind: "style",
-                index: 0,
-                source: "body{margin:0}",
-                truncated: false,
+    if (method === "Runtime.evaluate") {
+      const expression = (params as CdpParams<"Runtime.evaluate">).expression;
+      result =
+        expression === "location.href"
+          ? { result: { value: this.url } }
+          : {
+              result: {
+                value: {
+                  url: this.url,
+                  html: "<!doctype html><html><style>body{margin:0}</style><script>window.inline=1</script></html>",
+                  truncated: false,
+                  partial: false,
+                  inline: [
+                    {
+                      kind: "style",
+                      index: 0,
+                      source: "body{margin:0}",
+                      truncated: false,
+                    },
+                    {
+                      kind: "script",
+                      index: 1,
+                      source: "window.inline=1",
+                      truncated: false,
+                    },
+                  ],
+                },
               },
-              {
-                kind: "script",
-                index: 1,
-                source: "window.inline=1",
-                truncated: false,
-              },
-            ],
-          },
-        },
-      };
-    else if (method === "Page.getResourceTree")
+            };
+    } else if (method === "Page.getResourceTree") {
       result = {
         frameTree: {
           frame: { id: "main" },
@@ -61,8 +69,11 @@ class SourceBrowser {
           ],
         },
       };
-    else if (method === "Page.getResourceContent") {
+      if (this.navigateOnResourceTree) this.url = "http://localhost/beta";
+    } else if (method === "Page.getResourceContent") {
       const { url } = params as CdpParams<"Page.getResourceContent">;
+      if (this.stalledResource && url.endsWith(this.stalledResource))
+        return new Promise<CdpResult<M>>(() => {});
       if (url.endsWith("missing.js")) throw new Error("not cached");
       result = url.endsWith("app.js")
         ? {
@@ -92,6 +103,7 @@ test("the page stops reading inline sources when it fills the shared transfer bu
     },
   }));
   const snapshot = runInNewContext(expression, {
+    location: { href: "http://localhost/alpha" },
     document: {
       documentElement: { outerHTML: "<html></html>" },
       querySelectorAll: () => scripts,
@@ -108,6 +120,34 @@ test("the page stops reading inline sources when it fills the shared transfer bu
       snapshot.inline.map((part: { source: string }) => part.source).join(""),
     ),
   ).toBe(1024 * 1024);
+});
+
+test("capture source collection rejects a route change between document and resource snapshots", async () => {
+  const browser = new SourceBrowser();
+  browser.navigateOnResourceTree = true;
+  await expect(
+    fullPageSources(browser, "review", {
+      ...enabled,
+      expectedUrl: "http://localhost/alpha",
+    }),
+  ).rejects.toThrow("The page changed during capture");
+});
+
+test("an exhausted optional resource deadline leaves same-route source evidence partial", async () => {
+  const browser = new SourceBrowser();
+  browser.stalledResource = "app.js";
+  const parts = await fullPageSources(browser, "review", {
+    ...enabled,
+    expectedUrl: browser.url,
+  });
+  expect(parts[0]!.status).toBeUndefined();
+  expect(parts[0]!.data).toContain("<!doctype html>");
+  for (const part of parts.slice(1)) {
+    const data = JSON.parse(part.data as string);
+    expect(data.partial).toBe(true);
+    expect(data.resourceInventory).toBe("unavailable");
+  }
+  expect(browser.url).toBe("http://localhost/alpha");
 });
 
 test("disabled, private and point source context never reads browser content", async () => {

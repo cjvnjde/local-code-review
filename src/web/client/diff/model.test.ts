@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { DiffFile } from "../../../shared/review-types.ts";
+import { renderMarkdown } from "../../../review/render.ts";
 import {
   makeComment,
   orderFiles,
   placeNote,
+  rowKeysBetween,
+  rowRange,
   suggestionBlock,
 } from "./model.ts";
 import {
@@ -58,6 +61,67 @@ describe("React review anchors", () => {
       start: 1,
       end: 3,
     });
+  });
+  test("mixed-side notes preserve exact row endpoints and use the selected new-side range", () => {
+    const mixed: DiffFile = {
+      ...file,
+      rows: [
+        { t: "hunk", text: "@@ -24,4 +14,1 @@" },
+        { t: "del", o: 25, text: "old first" },
+        { t: "add", n: 15, text: "replacement" },
+        { t: "del", o: 26, text: "old last" },
+      ],
+    };
+    const comment = makeComment(mixed, 1, 3, { ca: 0, cb: 4 });
+    expect(comment.id).toMatch(/\|o25\|o26\|0-4\|#/);
+    expect(comment).toMatchObject({
+      side: "new",
+      start: 15,
+      end: 15,
+      code: "-old first\n+replacement\n-old last",
+      snippet: "old ",
+    });
+    const note = parseReview(
+      renderMarkdown({ range: "HEAD", notes: [noteFromComment(comment)] }),
+    ).notes[0]!;
+    expect(note).toMatchObject({
+      id: comment.id,
+      side: "new",
+      start: 15,
+      end: 15,
+      ca: 0,
+      cb: 4,
+      snippet: "old ",
+      code: comment.code,
+    });
+    expect(placeNote(mixed, note)).toEqual({ from: 1, to: 3, kind: "exact" });
+
+    const shifted: DiffFile = {
+      ...mixed,
+      rows: [{ t: "add", n: 16, text: "replacement" }],
+    };
+    expect(placeNote(shifted, note)).toEqual({ from: 0, to: 0, kind: "moved" });
+  });
+  test("row ranges follow stable keys and detect rows inserted inside a selection", () => {
+    const before: DiffFile = {
+      ...file,
+      rows: [
+        { t: "ctx", n: 10, o: 10, text: "first" },
+        { t: "hunk", text: "@@" },
+        { t: "ctx", n: 20, o: 20, text: "last" },
+      ],
+    };
+    const after: DiffFile = {
+      ...before,
+      rows: [
+        { t: "ctx", n: 10, o: 10, text: "first" },
+        { t: "ctx", n: 15, o: 15, text: "inserted" },
+        { t: "ctx", n: 20, o: 20, text: "last" },
+      ],
+    };
+    expect(rowRange(after, "n10", "n20")).toEqual({ from: 0, to: 2 });
+    expect(rowKeysBetween(before, 0, 2)).toEqual(["n10", "n20"]);
+    expect(rowKeysBetween(after, 0, 2)).toEqual(["n10", "n15", "n20"]);
   });
   test("anchors follow captured code once and never choose between duplicates", () => {
     const note = noteFromComment({

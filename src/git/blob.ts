@@ -1,7 +1,10 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { INDEX, WORKTREE } from "./diff.ts";
-import { runGitBytes } from "./commands.ts";
+import type { DiffSides } from "./diff.ts";
+import type { DiffFile } from "../shared/review-types.ts";
+import { runGit, runGitBytes } from "./commands.ts";
 
 /**
  * The content behind a file rather than the lines of it. A text diff carries both sides in itself,
@@ -51,6 +54,67 @@ export function imageType(file: string): string {
 /** Media type of a path lcr can render inline, or empty when it cannot. */
 export function mediaType(file: string): string {
   return imageType(file) || fileType(file, AUDIO_TYPES);
+}
+
+/** The Git object identity of one side, matching the bytes `readBlob` serves. */
+export async function blobIdentity(
+  repoRoot: string,
+  side: string,
+  file: string,
+): Promise<string | null> {
+  if (!file) return null;
+  try {
+    if (side === WORKTREE) {
+      const full = path.resolve(repoRoot, file);
+      if (full !== repoRoot && !full.startsWith(repoRoot + path.sep))
+        return null;
+      const [root, resolved] = await Promise.all([
+        realpath(repoRoot),
+        realpath(full),
+      ]);
+      if (!resolved.startsWith(root + path.sep)) return null;
+      return (await runGit(["hash-object", "--", resolved], repoRoot)).trim();
+    }
+    const object = side === INDEX ? `:${file}` : `${side}:${file}`;
+    return (await runGit(["rev-parse", "--verify", object], repoRoot)).trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Adds a stable before/after blob identity to renderable media diff entries. */
+export async function withMediaHashes(
+  repoRoot: string,
+  files: DiffFile[],
+  sides: DiffSides,
+): Promise<DiffFile[]> {
+  const result = [...files];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, files.length) }, async () => {
+      while (next < files.length) {
+        const at = next++;
+        const file = files[at]!;
+        // Pure copies and renames have no blob IDs in their patch text, so their
+        // ordinary fingerprint can stay the same while the bytes change.
+        if (
+          (file.status !== "added" && file.status !== "renamed") ||
+          !file.from ||
+          !mediaType(file.path)
+        )
+          continue;
+        const [before, after] = await Promise.all([
+          blobIdentity(repoRoot, sides.old, file.from),
+          blobIdentity(repoRoot, sides.new, file.path),
+        ]);
+        const identity = createHash("sha256")
+          .update(`${before ?? "-"}\\0${after ?? "-"}`)
+          .digest("hex");
+        result[at] = { ...file, mediaHash: identity };
+      }
+    }),
+  );
+  return result;
 }
 
 /**

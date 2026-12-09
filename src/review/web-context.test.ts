@@ -114,6 +114,61 @@ test("compact review roundtrips and a restarted session restores the historical 
   );
 });
 
+test("capture-time name uniqueness survives the full context bundle and hydration", async () => {
+  const f = await fixture();
+  const capture = await saveWebContext(f.root, ".review", {
+    ...f.raw,
+    selector: "#remove-alpha",
+    element: {
+      tag: "button",
+      text: "",
+      attributes: {
+        name: "remove-alpha",
+        "aria-label": "Remove Alpha",
+        title: "Remove Alpha",
+      },
+      styles: {},
+      nameUnique: true,
+    },
+    selections: [
+      {
+        rect: f.raw.rect,
+        selector: "#remove-alpha",
+        element: {
+          tag: "button",
+          text: "",
+          attributes: {
+            name: "remove-alpha",
+            "aria-label": "Remove Alpha",
+            title: "Remove Alpha",
+          },
+          styles: {},
+          nameUnique: true,
+        },
+        components: [],
+      },
+    ],
+  });
+  expect(capture.element?.nameUnique).toBe(true);
+  expect(capture.selections?.[0]?.element?.nameUnique).toBe(true);
+  const elements = await readContextPart(
+    f.root,
+    ".review",
+    capture.context!.id,
+    "elements",
+  );
+  expect(
+    JSON.parse(new TextDecoder().decode(elements!.bytes))[0].nameUnique,
+  ).toBe(true);
+
+  const compact = compactWebReview({ before: capture, after: [] });
+  expect(compact.before.element).toBeUndefined();
+  expect(compact.before.selections).toBeUndefined();
+  const restored = await hydrateWebContexts(f.root, ".review", compact);
+  expect(restored.before.element?.nameUnique).toBe(true);
+  expect(restored.before.selections?.[0]?.element?.nameUnique).toBe(true);
+});
+
 test("metadata-only Point evidence survives compact Markdown, restart and annotation rejection", async () => {
   const f = await fixture();
   const { page: _page, area: _area, ...metadata } = f.raw;

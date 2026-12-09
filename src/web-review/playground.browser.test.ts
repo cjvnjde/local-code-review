@@ -8,7 +8,7 @@ import { startWebPlayground } from "../../scripts/web-playground.ts";
 import { Cdp, type CdpCommand, type CdpParams } from "../browser/cdp.ts";
 import { browserEndpoint } from "../browser/existing-browser.ts";
 import { runGit } from "../git/commands.ts";
-import { readContext } from "../review/context.ts";
+import { readContext, readContextPart } from "../review/context.ts";
 import type { WebCapture } from "../shared/web-review.ts";
 
 test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
@@ -332,6 +332,278 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
       await until(
         "[...document.querySelectorAll('article')].some(n=>n.textContent.includes('Keep the green circle centered.'))",
       );
+
+      await cdp.send("Target.detachFromTarget", { sessionId });
+      ({ sessionId } = await cdp.send("Target.attachToTarget", {
+        targetId: target.targetId,
+        flatten: true,
+      }));
+      await send("Page.bringToFront", {});
+      await until(`location.href===${JSON.stringify(playground.url)}`);
+      const settingsResponse = await fetch(
+        `${playground.feedbackUrl}/api/settings`,
+      );
+      const settings = await settingsResponse.json();
+      const updatedSettings = await fetch(
+        `${playground.feedbackUrl}/api/settings`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            aiContext: true,
+            contextHtml: false,
+            contextFullPage: true,
+            contextDiagnostics: false,
+          }),
+        },
+      );
+      expect(updatedSettings.status).toBe(200);
+      await js(
+        "document.querySelector('#workspace-card h2').scrollIntoView({block:'center',behavior:'instant'})",
+      );
+      await mode("review");
+      await js(`{
+        const original = Document.prototype.querySelectorAll;
+        window.changeRouteOnSourceRead = true;
+        Document.prototype.querySelectorAll = function(selector) {
+          const result = original.call(this, selector);
+          if (window.changeRouteOnSourceRead && selector === 'style,script:not([src])') {
+            window.changeRouteOnSourceRead = false;
+            Document.prototype.querySelectorAll = original;
+            history.pushState({}, '', '/beta');
+          }
+          return result;
+        };
+      }`);
+      await click("document.querySelector('#workspace-card h2')");
+      await until(
+        `${b}.querySelector('.error')?.textContent.includes('The page changed during capture')`,
+      );
+      expect(await js("location.pathname")).toBe("/beta");
+      expect(
+        await js(
+          `${b}.querySelector('iframe[title="New visual review note"]')`,
+        ),
+      ).toBeNull();
+      expect(
+        await js(
+          `${b}.querySelector('.content').querySelector('button')?.textContent`,
+        ),
+      ).toBe("Retry capture");
+      await click(`${b}.querySelector('.content button')`);
+      await until(
+        `!!${b}.querySelector('iframe[title="New visual review note"]')`,
+      );
+      const retriedDraftId = await js(
+        `new URL(${b}.querySelector('iframe').src).searchParams.get('ui-draft')`,
+      );
+      const retriedDraft = await fetch(
+        `${playground.feedbackUrl}/api/web/draft?id=${retriedDraftId}`,
+      );
+      expect(retriedDraft.status).toBe(200);
+      const retriedDraftData = await retriedDraft.json();
+      const expectedRoute = `${playground.url}beta`;
+      expect(retriedDraftData.web.before.url).toBe(expectedRoute);
+      await js(`${b}.querySelector('[data-close]').click()`);
+
+      const afterCaptureNoteId = "|@|@|#after-capture-route";
+      const savedAfterCaptureNote = await fetch(
+        `${playground.feedbackUrl}/api/note`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-lcr-review": "",
+          },
+          body: JSON.stringify({
+            comment: {
+              id: afterCaptureNoteId,
+              file: "",
+              scope: "global",
+              start: 0,
+              end: 0,
+              body: "Keep this target on its original route.",
+              web: retriedDraftData.web,
+            },
+            ask: false,
+          }),
+        },
+      );
+      if (savedAfterCaptureNote.status !== 200)
+        throw new Error(
+          `Could not save the after-capture fixture: ${await savedAfterCaptureNote.text()}`,
+        );
+      await js(`{
+        window.prepareRouteFramePending = false;
+        window.originalPrepareScrollIntoView = Element.prototype.scrollIntoView;
+        window.originalPrepareAnimationFrame = window.requestAnimationFrame;
+        Element.prototype.scrollIntoView = function(...args) {
+          const result = window.originalPrepareScrollIntoView.apply(this, args);
+          if (this.matches('#workspace-card h2')) window.prepareRouteFramePending = true;
+          return result;
+        };
+        window.requestAnimationFrame = function(callback) {
+          if (window.prepareRouteFramePending) {
+            window.prepareRouteFramePending = false;
+            history.pushState({}, '', '/gamma');
+          }
+          return window.originalPrepareAnimationFrame.call(window, callback);
+        };
+      }`);
+      const changedDuringPrepare = await fetch(
+        `${playground.feedbackUrl}/api/web/capture`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: afterCaptureNoteId }),
+        },
+      );
+      expect(changedDuringPrepare.status).toBe(500);
+      expect((await changedDuringPrepare.json()).error).toContain(
+        "The page changed during capture",
+      );
+      await js(`{
+        Element.prototype.scrollIntoView = window.originalPrepareScrollIntoView;
+        window.requestAnimationFrame = window.originalPrepareAnimationFrame;
+        history.pushState({}, '', '/beta');
+      }`);
+      const retriedAfterCapture = await fetch(
+        `${playground.feedbackUrl}/api/web/capture`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: afterCaptureNoteId }),
+        },
+      );
+      expect(retriedAfterCapture.status).toBe(200);
+      expect((await retriedAfterCapture.json()).capture.url).toBe(
+        expectedRoute,
+      );
+
+      const routeContextSettings = await fetch(
+        `${playground.feedbackUrl}/api/settings`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            aiContext: true,
+            contextHtml: true,
+            contextFullPage: false,
+            contextDiagnostics: false,
+          }),
+        },
+      );
+      expect(routeContextSettings.status).toBe(200);
+      await js(`{
+        window.routeRacePayload = null;
+        const binding = document.getElementById(window.__lcr_page_review__).id + '_send';
+        const api = window[window.__lcr_page_review__];
+        const originalBinding = window[binding];
+        const originalResolve = api.resolve;
+        window.routeRaceOriginalBinding = originalBinding;
+        window.routeRaceOriginalResolve = originalResolve;
+        const heading = document.querySelector('#workspace-card h2');
+        heading.textContent = 'From selected Beta';
+        window[binding] = function(encoded) {
+          const message = JSON.parse(encoded);
+          if (message.action === 'context-settings') {
+            window.routeRaceSettingsSeq = message.seq;
+            history.pushState({}, '', '/interim');
+            heading.textContent = 'From interim route';
+          }
+          if (message.action === 'capture') {
+            window.routeRacePayload = message.payload.capture;
+            history.pushState({}, '', '/beta');
+            heading.textContent = 'From restored Beta';
+          }
+          return originalBinding(encoded);
+        };
+        api.resolve = function(seq, result) {
+          if (seq === window.routeRaceSettingsSeq) {
+            history.pushState({}, '', '/beta');
+            heading.textContent = 'From restored Beta';
+          }
+          return originalResolve(seq, result);
+        };
+      }`);
+      await mode("review");
+      await click("document.querySelector('#workspace-card h2')");
+      await until(
+        `${b}.querySelector('.error')?.textContent.includes('The page changed during capture')`,
+      );
+      expect(await js("location.href")).toBe(expectedRoute);
+      expect(await js("window.routeRacePayload")).toBeNull();
+      expect(
+        await js(
+          `${b}.querySelector('iframe[title="New visual review note"]')`,
+        ),
+      ).toBeNull();
+      expect(
+        await js(`${b}.querySelector('.content button')?.textContent`),
+      ).toBe("Retry capture");
+      await js(`{
+        const binding = document.getElementById(window.__lcr_page_review__).id + '_send';
+        const api = window[window.__lcr_page_review__];
+        if (window.routeRaceOriginalBinding) window[binding] = window.routeRaceOriginalBinding;
+        if (window.routeRaceOriginalResolve) api.resolve = window.routeRaceOriginalResolve;
+        history.pushState({}, '', '/beta');
+      }`);
+      await click(`${b}.querySelector('.content button')`);
+      const routeRetryCapture = await capture();
+      expect(routeRetryCapture.url).toBe(expectedRoute);
+      expect(routeRetryCapture.element?.text).toBe("From restored Beta");
+      const routeRetryHtml = await readContextPart(
+        repoRoot,
+        ".review/playground/feedback",
+        routeRetryCapture.context!.id,
+        "selected-html",
+      );
+      const selectedHtml = routeRetryHtml
+        ? Buffer.from(routeRetryHtml.bytes).toString("utf8")
+        : "";
+      expect(selectedHtml).toContain("From restored Beta");
+      expect(selectedHtml).not.toContain("From interim route");
+      await js(`${b}.querySelector('[data-close]').click()`);
+
+      await js(`{
+        window.queuedCaptureIdentity = null;
+        const binding = document.getElementById(window.__lcr_page_review__).id + '_send';
+        const originalBinding = window[binding];
+        window[binding] = function(encoded) {
+          const message = JSON.parse(encoded);
+          if (message.action !== 'capture') return originalBinding(encoded);
+          window.queuedCaptureIdentity = message.payload.captureIdentity;
+          const heading = document.querySelector('#workspace-card h2');
+          history.pushState({}, '', '/interim');
+          heading.textContent = 'From queued interim route';
+          history.pushState({}, '', '/beta');
+          heading.textContent = 'From queued restored route';
+          window.setTimeout(() => {
+            window[binding] = originalBinding;
+            originalBinding(encoded);
+          }, 50);
+        };
+      }`);
+      await click("document.querySelector('#workspace-card h2')");
+      await until(
+        `${b}.querySelector('.error')?.textContent.includes('The page changed during capture')`,
+      );
+      expect(await js("location.href")).toBe(expectedRoute);
+      expect(await js("window.queuedCaptureIdentity.url")).toBe(expectedRoute);
+      expect(
+        await js("Number.isSafeInteger(window.queuedCaptureIdentity.revision)"),
+      ).toBe(true);
+      expect(
+        await js(
+          `${b}.querySelector('iframe[title="New visual review note"]')`,
+        ),
+      ).toBeNull();
+
+      await fetch(`${playground.feedbackUrl}/api/settings`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(settings.settings),
+      });
     } finally {
       cdp?.close();
       await playground?.close();

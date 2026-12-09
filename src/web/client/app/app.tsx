@@ -19,6 +19,7 @@ import {
   useSearchResults,
 } from "../search/results.tsx";
 import type { SearchResult } from "../search/search-model.ts";
+import type { ReviewNote } from "../../../shared/review-types.ts";
 import { triageOptions } from "../notes/note-header.tsx";
 import { filterFiles, type VisibilityOverrides } from "../diff/filters.ts";
 import { ArrowUp, ArrowDown, Copy } from "lucide-react";
@@ -184,6 +185,11 @@ function Workspace({
   const pickingAttachment = useRef(false);
   const [diff, setDiff] = useState(incomingDiff);
   const diffView = useRef<DiffViewHandle>(null);
+  const replyNavigation = useRef<(note: ReviewNote) => void>(() => {});
+  const onViewReply = useMemo(
+    () => (note: ReviewNote) => replyNavigation.current(note),
+    [],
+  );
   const [roundTarget, setRoundTarget] = useState<RoundNoteReference | null>(
     null,
   );
@@ -294,10 +300,7 @@ function Workspace({
     reveal(path, () => diffView.current?.scrollToFile(path));
     setFileDrawerOpen(false);
   }
-  function jumpToNote(
-    note: import("../../../shared/review-types.ts").ReviewNote,
-    revealPanel = true,
-  ) {
+  function jumpToNote(note: ReviewNote, revealPanel = true) {
     noteState.read(note);
     setRightTab("notes");
     if (filter === "open" && noteState.resolved(note)) setFilter("all");
@@ -319,10 +322,22 @@ function Workspace({
     }
     reveal(note.file, () => diffView.current?.scrollToNote(note));
   }
-  useReplyNotifications(review, scope, (note) => {
-    jumpToNote(note);
-    if (!notesInline) setNotesOpen(false);
+  useLayoutEffect(() => {
+    replyNavigation.current = (note) => {
+      const currentNote = review?.notes.find((entry) => entry.id === note.id);
+      if (!currentNote) {
+        toast.error("That conversation no longer exists in this saved review.");
+        return;
+      }
+      jumpToNote(currentNote);
+      if (
+        !notesInline &&
+        files.some((entry) => entry.path === currentNote.file)
+      )
+        setNotesOpen(false);
+    };
   });
+  useReplyNotifications(review, scope, onViewReply);
   const followNote = useEffectEvent(jumpToNote);
   useEffect(() => {
     if (
@@ -363,7 +378,7 @@ function Workspace({
   const noteAt = useRef<string | null>(null);
   function jumpBookmark(bookmark: ReviewBookmark) {
     reveal(bookmark.file, () =>
-      diffView.current?.scrollToRow(bookmark.file, bookmark.a),
+      diffView.current?.scrollToRow(bookmark.file, bookmark.a, bookmark.text),
     );
   }
   function stepBookmark(direction: number) {
@@ -387,11 +402,16 @@ function Workspace({
       setAllNotes(true);
       setNotesOpen(true);
       setFilter("all");
-    } else if (result.row)
+    } else if (result.row) {
+      setFileDrawerOpen(false);
+      if (!notesInline) setNotesOpen(false);
       reveal(result.path, () =>
         diffView.current?.scrollToRow(result.path, result.row!),
       );
-    else jumpToFile(result.path);
+    } else {
+      if (!notesInline) setNotesOpen(false);
+      jumpToFile(result.path);
+    }
   }
   function openAdvancedSearch() {
     setAdvancedSearch(true);

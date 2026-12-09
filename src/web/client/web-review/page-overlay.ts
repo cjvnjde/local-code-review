@@ -83,6 +83,37 @@ export function installPageReview(config: {
     mode = config.ownerKey ? "element" : "browse",
     selectionMode = "element",
     notes: any[] = [];
+  const liveCaptureElements = new Map<string, WeakRef<Element>>();
+  const liveCaptureKey = (capture: {
+    at?: string;
+    url?: string;
+    selector?: string;
+  }) => `${capture.at ?? ""}\0${capture.url ?? ""}\0${capture.selector ?? ""}`;
+  const hasDistinctName = (attributes: Record<string, string>) => {
+    const name = attributes.name?.trim().toLowerCase();
+    return (
+      !!name &&
+      name !== attributes.title?.trim().toLowerCase() &&
+      name !== attributes["aria-label"]?.trim().toLowerCase()
+    );
+  };
+  const needsLiveCaptureIdentity = (element: any) => {
+    if (!element || element.text) return false;
+    const attributes = element.attributes ?? {};
+    return (
+      !attributes.id &&
+      !attributes["data-testid"] &&
+      (!attributes.title || attributes.title === attributes["aria-label"])
+    );
+  };
+  const rememberLiveCapture = (capture: any, element: Element) => {
+    if (!capture.selector || !needsLiveCaptureIdentity(capture.element)) return;
+    const key = liveCaptureKey(capture);
+    liveCaptureElements.delete(key);
+    liveCaptureElements.set(key, new WeakRef(element));
+    while (liveCaptureElements.size > 100)
+      liveCaptureElements.delete(liveCaptureElements.keys().next().value!);
+  };
   let start: any = null,
     hovering: Element | null = null,
     busy = false;
@@ -534,6 +565,83 @@ export function installPageReview(config: {
       win[config.binding](JSON.stringify({ seq, action, payload }));
     });
   }
+  function trackCaptureRoute() {
+    const url = location.href;
+    let lastUrl = url,
+      changed = false;
+    const observe = () => {
+      if (location.href === lastUrl) return;
+      lastUrl = location.href;
+      changed = true;
+    };
+    const methods = ["pushState", "replaceState"] as const;
+    const patches: {
+      method: (typeof methods)[number];
+      wrapper: History[(typeof methods)[number]];
+      descriptor?: PropertyDescriptor;
+    }[] = [];
+    for (const method of methods) {
+      const descriptor = Object.getOwnPropertyDescriptor(history, method);
+      const original = history[method];
+      const wrapper = function (this: History, ...args: any[]) {
+        const previous = location.href;
+        const result = original.apply(this, args as any);
+        if (location.href !== previous) {
+          lastUrl = location.href;
+          changed = true;
+        }
+        return result;
+      } as History[(typeof methods)[number]];
+      try {
+        Object.defineProperty(history, method, {
+          configurable: true,
+          enumerable: descriptor?.enumerable ?? true,
+          writable: true,
+          value: wrapper,
+        });
+        if (history[method] === wrapper)
+          patches.push({ method, wrapper, descriptor });
+      } catch {}
+    }
+    const onRoute = () => observe();
+    window.addEventListener("popstate", onRoute);
+    window.addEventListener("hashchange", onRoute);
+    return {
+      url,
+      changed: () => {
+        observe();
+        return changed;
+      },
+      dispose() {
+        window.removeEventListener("popstate", onRoute);
+        window.removeEventListener("hashchange", onRoute);
+        for (const { method, wrapper, descriptor } of patches) {
+          if (history[method] !== wrapper) continue;
+          try {
+            if (descriptor) Object.defineProperty(history, method, descriptor);
+            else delete (history as any)[method];
+          } catch {}
+        }
+      },
+    };
+  }
+  function assertCaptureRoute(
+    tracking: ReturnType<typeof trackCaptureRoute>,
+    capture: { url?: unknown },
+    identity?: { url?: unknown; revision?: unknown },
+  ) {
+    if (
+      tracking.changed() ||
+      location.href !== tracking.url ||
+      capture.url !== tracking.url ||
+      !identity ||
+      identity.url !== tracking.url ||
+      !Number.isSafeInteger(identity.revision)
+    )
+      throw new Error(
+        "The page changed during capture. Retry after the page settles.",
+      );
+  }
   function error(e: any) {
     if (disposed) return;
     if (dock.hidden) {
@@ -854,6 +962,20 @@ export function installPageReview(config: {
       container.shadowRoot?.querySelectorAll(value.slice(boundary + 5)) ?? []
     );
   }
+  function uniqueNameInScope(el: Element, name: string) {
+    const path = selector(el);
+    if (!path) return false;
+    const boundary = config.ownerKey ? path.indexOf(" >>> ") : -1;
+    const prefix = boundary >= 0 ? path.slice(0, boundary + 5) : "";
+    try {
+      const matches = queryCapture(
+        `${prefix}${CSS.escape(el.localName)}[name="${CSS.escape(name)}"]`,
+      );
+      return matches.length === 1 && matches[0] === el;
+    } catch {
+      return false;
+    }
+  }
   function playgroundTarget(x: number, y: number): Element | null {
     for (const container of document.querySelectorAll<HTMLElement>(
       "[data-lcr-owner][inert]",
@@ -995,6 +1117,20 @@ export function installPageReview(config: {
       ])
         styles[name] = css.getPropertyValue(name).slice(0, 1000);
     }
+    const text = el
+      ? ((el as HTMLElement).innerText || el.textContent || "")
+          .trim()
+          .slice(0, 2000)
+      : "";
+    const name = attributes.name;
+    const nameUnique =
+      !!el &&
+      !!name &&
+      !text &&
+      !attributes.id &&
+      !attributes["data-testid"] &&
+      hasDistinctName(attributes) &&
+      uniqueNameInScope(el, name);
     return {
       url: location.href,
       title: document.title,
@@ -1012,11 +1148,10 @@ export function installPageReview(config: {
             selector: selector(el),
             element: {
               tag: el.localName,
-              text: ((el as HTMLElement).innerText || el.textContent || "")
-                .trim()
-                .slice(0, 2000),
+              text,
               attributes,
               styles,
+              ...(nameUnique ? { nameUnique: true as const } : {}),
             },
           }
         : {}),
@@ -1840,6 +1975,10 @@ export function installPageReview(config: {
       const bounds = rect(el),
         { selector, element, components } = metadata(el, bounds, "area");
       selections.push({ selector, element, components, rect: bounds });
+      rememberLiveCapture(
+        { at: capture.at, url: capture.url, selector, element },
+        el,
+      );
       for (const component of components) {
         const key = JSON.stringify(component);
         if (seen.has(key) || capture.components.length >= 30) continue;
@@ -1887,6 +2026,38 @@ export function installPageReview(config: {
     if (config.ownerKey)
       el = playgroundTarget(event.clientX, event.clientY) ?? el;
     if (!el) return null;
+    if (mode === "block")
+      for (let i = 0; el.parentElement && i < 12; i++) {
+        if (
+          ["block", "flex", "grid", "table", "list-item"].includes(
+            getComputedStyle(el).display,
+          ) &&
+          el.getBoundingClientRect().width > 40
+        )
+          break;
+        el = el.parentElement;
+      }
+    return mode === "element" ? inspectTarget(el) : el;
+  }
+  function keyboardTarget() {
+    let el: Element | null = document.activeElement;
+    while (el && el.shadowRoot?.activeElement instanceof Element)
+      el = el.shadowRoot.activeElement;
+    if (
+      !el ||
+      el === host ||
+      host.contains(el) ||
+      el.matches("textarea,select,[contenteditable='true']") ||
+      (el instanceof HTMLInputElement &&
+        !["button", "submit", "reset", "image", "checkbox", "radio"].includes(
+          el.type,
+        )) ||
+      !el.matches(
+        "button,a[href],input[type=button],input[type=submit],input[type=reset],input[type=image],input[type=checkbox],input[type=radio],[role=button],[role=link],[role=checkbox],[role=radio],[role=menuitem],[tabindex]:not([tabindex='-1'])",
+      ) ||
+      el.matches(":disabled,[aria-disabled='true']")
+    )
+      return null;
     if (mode === "block")
       for (let i = 0; el.parentElement && i < 12; i++) {
         if (
@@ -2113,6 +2284,7 @@ export function installPageReview(config: {
       dock.hidden = true;
     }
     busy = true;
+    const captureRoute = trackCaptureRoute();
     ($("[data-cancel-capture]") as HTMLButtonElement).disabled = true;
     tellFrame("capturing", { busy: true });
     try {
@@ -2125,11 +2297,26 @@ export function installPageReview(config: {
             : metadata(el, r, kind)),
         ...(kind === "point" && point ? { point } : {}),
       };
+      for (const [index, target] of targets.entries()) {
+        const selectedCapture = (capture as any).selections?.[index] ?? capture;
+        rememberLiveCapture(
+          { ...selectedCapture, at: capture.at, url: capture.url },
+          target,
+        );
+      }
       capturingSelection = capture;
       pins();
+      const captureIdentity = await rpc("capture-identity", {
+        url: capture.url,
+      });
+      assertCaptureRoute(captureRoute, capture, captureIdentity);
       const settings = await currentContextSettings();
+      assertCaptureRoute(captureRoute, capture, captureIdentity);
+      const evidenceCapture = captureContext(capture, targets, settings);
+      assertCaptureRoute(captureRoute, capture, captureIdentity);
       const result = await rpc("capture", {
-        capture: captureContext(capture, targets, settings),
+        capture: evidenceCapture,
+        captureIdentity,
         ...(appending
           ? frameKind === "draft"
             ? { draftId: activeToken }
@@ -2181,6 +2368,7 @@ export function installPageReview(config: {
       };
       content.append(retry);
     } finally {
+      captureRoute.dispose();
       if (generation === panelGeneration) {
         busy = false;
         ($("[data-cancel-capture]") as HTMLButtonElement).disabled = false;
@@ -2429,42 +2617,73 @@ export function installPageReview(config: {
   function locateElement({
     selector,
     element,
-  }: Pick<WebCapture, "selector" | "element">) {
+    at,
+    url,
+  }: Pick<WebCapture, "selector" | "element" | "at" | "url">) {
     if (!element) return null;
     const { tag, text, attributes } = element;
     const keys = ["id", "data-testid", "role", "aria-label", "name"];
+    const stable = attributes.id || attributes["data-testid"];
+    const distinctName =
+      !text && element.nameUnique === true && hasDistinctName(attributes);
+    const ambiguousTextless =
+      !stable &&
+      !text &&
+      (!attributes.title || attributes.title === attributes["aria-label"]);
+    const nameOnly = distinctName && ambiguousTextless;
     const match = (el: Element) =>
       el.localName === tag &&
       keys.every(
         (key) => !attributes[key] || el.getAttribute(key) === attributes[key],
-      );
+      ) &&
+      (stable ||
+        !attributes.title ||
+        el.getAttribute("title") === attributes.title);
     const matchText = (el: Element) =>
       ((el as HTMLElement).innerText || el.textContent || "")
         .trim()
         .slice(0, 2000) === text;
-    const stable = attributes.id || attributes["data-testid"];
+    const hasIdentity =
+      stable || text || attributes.title || distinctName || ambiguousTextless;
+    const matchesCapturedIdentity = (el: Element) =>
+      ambiguousTextless && !distinctName
+        ? liveCaptureElements
+            .get(liveCaptureKey({ at, url, selector }))
+            ?.deref() === el
+        : stable ||
+          distinctName ||
+          (text
+            ? matchText(el)
+            : !!attributes.title &&
+              el.getAttribute("title") === attributes.title);
     if (selector) {
       try {
         const matches = queryCapture(selector);
         if (
           matches.length === 1 &&
           match(matches[0]!) &&
-          (stable || matchText(matches[0]!))
+          (!nameOnly ||
+            liveCaptureElements
+              .get(liveCaptureKey({ at, url, selector }))
+              ?.deref() === matches[0]!) &&
+          matchesCapturedIdentity(matches[0]!)
         )
           return matches[0]!;
       } catch {}
     }
     // A remount can invalidate the DOM path. Require a unique saved identity.
     // Role alone and empty text cannot identify a replacement.
-    const named = stable || attributes["aria-label"] || attributes.name;
-    if (!named && !text) return null;
+    if (!hasIdentity) return null;
     const boundary = config.ownerKey ? selector?.indexOf(" >>> ") : undefined;
     const prefix =
       selector && boundary !== undefined && boundary >= 0
         ? selector.slice(0, boundary + 5)
         : "";
     try {
-      const identity = keys
+      const identity = [
+        ...keys,
+        ...(!stable && attributes.title ? ["title"] : []),
+      ]
         .filter((key) => attributes[key])
         .map((key) => `[${key}="${CSS.escape(attributes[key]!)}"]`)
         .join("");
@@ -2472,7 +2691,10 @@ export function installPageReview(config: {
       if (candidates.length > 200) return null;
       let found: Element | null = null;
       for (const candidate of candidates) {
-        if (!named && !matchText(candidate)) continue;
+        // A generic accessible name identifies a kind of control, not the
+        // specific control the reviewer captured. Keep its visible label as
+        // part of the identity when a remount invalidates the selector.
+        if (!matchesCapturedIdentity(candidate)) continue;
         if (found) return null;
         found = candidate;
       }
@@ -3117,6 +3339,36 @@ export function installPageReview(config: {
         updateLauncher();
         start = null;
         outline.style.display = "none";
+      }
+      if (
+        (e.key === "Enter" || e.key === " " || e.code === "Space") &&
+        e.isTrusted &&
+        !e.repeat &&
+        !e.isComposing &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        (mode === "element" || mode === "block") &&
+        !temporaryBrowse &&
+        !busy &&
+        !frameSaving &&
+        !preparingInitialNote &&
+        !ours(e)
+      ) {
+        const el = keyboardTarget();
+        if (el) {
+          stop(e);
+          if (multiple) {
+            toggleSelection(el);
+            outline.style.display = "none";
+          } else if (selected.length) {
+            if (!selected.includes(el) && selected.length < 100)
+              selected.push(el);
+            void choose(el, rect(el), mode, [...selected]);
+          } else void choose(el, rect(el), mode);
+          return;
+        }
       }
       if (e.key === "Escape") {
         if (preparingInitialNote) {

@@ -14,6 +14,13 @@ type Rect = Pick<
   ImageRegion,
   "x" | "y" | "width" | "height" | "imageWidth" | "imageHeight"
 >;
+function blobUrl(file: DiffFile, side: "old" | "new") {
+  return `/api/blob?${new URLSearchParams({
+    side,
+    path: file.path,
+    hash: file.mediaHash ?? file.hash,
+  })}`;
+}
 export function FileMedia({
   file,
   notes,
@@ -40,7 +47,9 @@ export function FileMedia({
     <div className="grid gap-px border-b md:grid-cols-2">
       {(["old", "new"] as const)
         .filter((side) =>
-          side === "old" ? file.status !== "added" : file.status !== "deleted",
+          side === "old"
+            ? file.status !== "added" || !!file.from
+            : file.status !== "deleted",
         )
         .map((side) => (
           <figure key={side} className="min-w-0">
@@ -52,7 +61,7 @@ export function FileMedia({
                 controls
                 preload="metadata"
                 aria-label={`${side === "old" ? "Before" : "After"}: ${file.path}`}
-                src={`/api/blob?${new URLSearchParams({ side, path: file.path })}`}
+                src={blobUrl(file, side)}
                 className="w-full"
               />
             ) : (
@@ -231,7 +240,7 @@ function ImageRegions({
           <img
             ref={img}
             className="block h-auto w-full"
-            src={`/api/blob?${new URLSearchParams({ side, path: file.path })}`}
+            src={blobUrl(file, side)}
             alt={`${side === "old" ? "Before" : "After"}: ${file.path}`}
             draggable={false}
             onLoad={(event) =>

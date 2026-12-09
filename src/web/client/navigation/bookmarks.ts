@@ -1,4 +1,6 @@
 import { rowKey } from "../diff/model.ts";
+import type { DiffFile } from "../../../shared/review-types.ts";
+import { gapContainingLine } from "../diff/gaps.ts";
 const clip = (text: string, max: number) =>
   text.length > max ? text.slice(0, max - 1) + "…" : text;
 
@@ -19,6 +21,31 @@ export function bookmarkOf(path: string, row: any) {
     line: row.n != null ? row.n : row.o,
     text: clip(String(row.text || "").trim(), 120),
   };
+}
+
+/** Return the displayed row, or the hunk that hides a saved new-side context line. */
+export function bookmarkIndex(
+  file: DiffFile,
+  bookmark: { a: string; text?: string },
+) {
+  const visible = file.rows.findIndex(
+    (row) =>
+      row.t !== "hunk" &&
+      rowKey(row) === bookmark.a &&
+      row.text.trim().startsWith((bookmark.text ?? "").slice(0, 60)),
+  );
+  if (visible >= 0) return visible;
+  const line = /^n(\d+)$/.exec(bookmark.a);
+  if (!line) return -1;
+  const number = Number(line[1]);
+  const hidden = gapContainingLine(file, number);
+  if (hidden) return hidden.index;
+
+  // Workspace receives the base diff, without DiffView's synthetic tail hunk. Treat a later
+  // new-side line as expandable when the diff ends in visible context; the jump verifies its text.
+  if (file.binary || file.rows.at(-1)?.t !== "ctx") return -1;
+  const last = [...file.rows].reverse().find((row) => row.t !== "hunk");
+  return last?.n != null && number > last.n ? file.rows.length : -1;
 }
 /**
  * The bookmarks a stored record hands back, or none. The record carries the read it was made in, so

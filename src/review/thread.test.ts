@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderMarkdown } from "./render.ts";
 import { noteFromComment, parseReview, renderNote } from "./thread.ts";
 import type { ReviewComment } from "../shared/review-types.ts";
-import { mintNoteId } from "../shared/note-id.ts";
+import { encodeNoteIdMarker, mintNoteId } from "../shared/note-id.ts";
 
 const write = (comments: ReviewComment[]) =>
   renderMarkdown({ range: "HEAD", notes: comments.map(noteFromComment) });
@@ -110,6 +110,7 @@ describe("parseReview", () => {
     "src/with|pipes/nested/a|b.ts",
     "src/a|n1|n2|0-9|#ref|*|*|@|@",
     "src/a|n1|n2",
+    "src/view%3Cdraft%3E.ts|n1|n2|v2",
   ])("round-trips anchor suffixes without truncating %s", (file) => {
     const anchors: ReviewComment[] = [
       { ...comment, file, start: 1, end: 1, label: "1", id: `${file}|n1|n1` },
@@ -150,6 +151,107 @@ describe("parseReview", () => {
     expect(id).toMatch(/^src\/a\|b\.ts\|n12\|n12\|6-14\|#[0-9a-f]{32}$/);
     const saved = { ...comment, file, id, label: "12:7-14", ca: 6, cb: 14 };
     expect(parseReview(write([saved])).notes[0]).toMatchObject(saved);
+  });
+
+  test.each([
+    "view<draft>.ts",
+    "a-->b.ts",
+    "prefix<!-- lcr:lookalike|n1|n1 -->.ts",
+  ])("round-trips unsafe marker characters in %s", (file) => {
+    const id = `${file}|n14|n14|#stable-ref`;
+    const markdown = write([
+      { ...comment, file, id, start: 14, end: 14, label: "14" },
+    ]);
+    expect(markdown).toMatch(/<!-- lcr:[^<>]+\|n14\|n14\|v2\|#stable-ref -->/);
+    const parsed = parseReview(markdown).notes[0]!;
+    expect(parsed).toMatchObject({ id, file, start: 14, end: 14 });
+  });
+
+  test.each(["view%3Cdraft%3E.ts", "v2:view%3Cdraft%3E.ts"])(
+    "preserves the literal legacy marker for %s beside the encoded path",
+    (file) => {
+      const id = `${file}|n14|n14|#legacy`;
+      const encodedFile = "view<draft>.ts";
+      const encodedId = `${encodedFile}|n14|n14|#encoded`;
+      const existing = `### ${file}:14 <!-- lcr:${id} -->\n\nOriginal note.\n\nStatus: pending\n`;
+      expect(parseReview(existing).notes[0]).toMatchObject({ id, file });
+
+      const markdown = write([
+        { ...comment, file, id, start: 14, end: 14, label: "14" },
+        {
+          ...comment,
+          file: encodedFile,
+          id: encodedId,
+          start: 14,
+          end: 14,
+          label: "14",
+        },
+      ]);
+      expect(markdown).toContain(`<!-- lcr:${id} -->`);
+      expect(parseReview(markdown).notes).toMatchObject([
+        { id, file },
+        { id: encodedId, file: encodedFile },
+      ]);
+    },
+  );
+
+  test("places the encoding version after the old-side offsets without a reference", () => {
+    const file = "view<draft>.ts";
+    const id = `${file}|o14|o14|2-8`;
+    const saved: ReviewComment = {
+      ...comment,
+      file,
+      id,
+      start: 14,
+      end: 14,
+      side: "old",
+      ca: 2,
+      cb: 8,
+      label: "14:3-8",
+    };
+    const markdown = write([saved]);
+    expect(markdown).toContain(
+      "<!-- lcr:view%3Cdraft%3E.ts|o14|o14|2-8|v2 -->",
+    );
+    expect(parseReview(markdown).notes[0]).toMatchObject(saved);
+  });
+
+  test("only the trailing owned marker is read when a filename contains a marker lookalike", () => {
+    const file = "prefix<!-- lcr:lookalike|n1|n1 -->.ts";
+    const id = `${file}|n14|n14|#owned`;
+    const marker = encodeNoteIdMarker(id);
+    const doc = parseReview(
+      `### ${file}:14 <!-- lcr:${marker.value} -->\n\nOriginal note.\n\nStatus: pending\n`,
+    );
+    expect(doc.notes).toHaveLength(1);
+    expect(doc.notes[0]).toMatchObject({ id, file, start: 14, end: 14 });
+  });
+
+  test("an encoded marker seals its heading after an unfinished agent fence", () => {
+    const doc = parseReview(
+      [
+        "### prior.ts:1 <!-- lcr:prior.ts|n1|n1|#prior -->",
+        "",
+        "Status: pending",
+        "**Agent** <!-- lcr:m now -->",
+        "",
+        "```text",
+        "unfinished reply",
+        "### view&lt;draft&gt;.ts:14 <!-- lcr:view%3Cdraft%3E.ts|n14|n14|v2|#special -->",
+        "",
+        "Saved note.",
+        "",
+        "Status: pending",
+      ].join("\n"),
+    );
+    expect(doc.notes).toHaveLength(2);
+    expect(doc.notes[1]).toMatchObject({
+      id: "view<draft>.ts|n14|n14|#special",
+      file: "view<draft>.ts",
+      start: 14,
+      end: 14,
+      body: "Saved note.",
+    });
   });
 
   test.each(["|@|@", "|@|@|#legacy"])(

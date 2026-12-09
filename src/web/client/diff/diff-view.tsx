@@ -30,7 +30,14 @@ import { request } from "../app/api.ts";
 import { NoteCard } from "../notes/note-card.tsx";
 import { Composer, type Draft } from "../notes/composer.tsx";
 import { excerptOffsets, makeComment, placeNote, rowKey } from "./model.ts";
-import { gapOf, insertContext, markTails, expandRange } from "./gaps.ts";
+import {
+  gapContainingLine,
+  gapOf,
+  insertContext,
+  insertContextWindow,
+  markTails,
+  expandRange,
+} from "./gaps.ts";
 import { FileHeader } from "./file-header.tsx";
 import { FileMedia } from "./media.tsx";
 import { CodeRow } from "./row.tsx";
@@ -49,7 +56,7 @@ import {
 export interface DiffViewHandle {
   scrollToFile: (path: string) => void;
   scrollToNote: (note: ReviewNote) => void;
-  scrollToRow: (path: string, row: string) => void;
+  scrollToRow: (path: string, row: string, expectedText?: string) => void;
   resumeReading: (place: ReadingAnchor) => void;
   focusEditor: () => void;
 }
@@ -144,6 +151,8 @@ export function DiffView({
       ),
     [sources, expanded],
   );
+  const displayedFiles = useRef(prepared);
+  displayedFiles.current = prepared;
   const gutterStyles = useMemo(() => {
     const styles = new Map<string, CSSProperties>();
     for (const file of prepared) {
@@ -217,8 +226,10 @@ export function DiffView({
     path: string;
     note?: ReviewNote;
     row?: string;
+    expectedText?: string;
     reading?: ReadingAnchor;
   } | null>(null);
+  const jumpGeneration = useRef(0);
   const [jumpVersion, setJumpVersion] = useState(0);
   const draftFile = draft?.kind === "note" ? draft.comment.file : draft?.file;
   const draftHost = draft?.host;
@@ -521,7 +532,9 @@ export function DiffView({
     note?: ReviewNote,
     row?: string,
     reading?: ReadingAnchor,
+    expectedText?: string,
   ) {
+    const generation = ++jumpGeneration.current;
     manualUntil.current = 0;
     readStarted.current.clear();
     if (readingTimer.current) clearTimeout(readingTimer.current);
@@ -534,6 +547,40 @@ export function DiffView({
     if (file && row) {
       if (previews.has(path)) setPreview(path, false);
       const at = file.rows.findIndex((entry) => rowKey(entry) === row);
+      if (
+        at >= 0 &&
+        expectedText != null &&
+        !file.rows[at]!.text.trim().startsWith(expectedText.slice(0, 60))
+      ) {
+        setError("That bookmarked line has changed since it was saved.");
+        return;
+      }
+      if (at < 0) {
+        const line = /^n(\d+)$/.exec(row);
+        const hidden = line && gapContainingLine(file, Number(line[1]));
+        if (hidden) {
+          pendingJump.current = null;
+          void revealHiddenRow(
+            file,
+            hidden.index,
+            Number(line![1]),
+            row,
+            expectedText,
+            generation,
+          ).then((revealed) => {
+            if (!revealed || jumpGeneration.current !== generation) return;
+            pendingJump.current = {
+              path,
+              note,
+              row,
+              expectedText,
+              reading,
+            };
+            setJumpVersion((value) => value + 1);
+          });
+          return;
+        }
+      }
       if (at >= 0 && file.rows[at]!.t === "del") {
         let from = at;
         while (from > 0 && file.rows[from - 1]!.t === "del") from--;
@@ -546,13 +593,90 @@ export function DiffView({
         );
       }
     }
-    pendingJump.current = { path, note, row, reading };
+    pendingJump.current = { path, note, row, expectedText, reading };
     setJumpVersion((value) => value + 1);
+  }
+
+  async function revealHiddenRow(
+    file: DiffFile,
+    index: number,
+    line: number,
+    row: string,
+    expectedText: string | undefined,
+    generation: number,
+  ) {
+    const gap = gapOf(file, index);
+    if (!gap) return false;
+    const radius = settings.expand;
+    const from = Math.max(gap.from, line - radius);
+    const end = Math.min(gap.to ?? line + radius, line + radius);
+    const requested = end - from + 1;
+    setError("");
+    try {
+      const params = new URLSearchParams({
+        path: file.path,
+        start: String(from),
+        end: String(end),
+        hash: file.hash,
+      });
+      const result = await request<{ rows: DiffRow[] }>(
+        `/api/context?${params}`,
+      );
+      if (jumpGeneration.current !== generation) return false;
+      const current = displayedFiles.current.find(
+        (entry) => entry.path === file.path && entry.hash === file.hash,
+      );
+      if (!current) return false;
+      const currentGap = gapContainingLine(current, line);
+      if (!currentGap) {
+        const existing = current.rows.find((entry) => rowKey(entry) === row);
+        if (
+          existing &&
+          (expectedText == null ||
+            existing.text.trim().startsWith(expectedText.slice(0, 60)))
+        )
+          return true;
+        setError("That bookmarked line has changed since it was saved.");
+        return false;
+      }
+      const next = structuredClone(current);
+      const rows = result.rows.filter(
+        (entry) =>
+          entry.n != null &&
+          entry.n >= currentGap.gap.from &&
+          (currentGap.gap.to == null || entry.n <= currentGap.gap.to),
+      );
+      insertContextWindow(
+        next,
+        currentGap.index,
+        rows,
+        result.rows.length === requested,
+      );
+      const target = next.rows.find((entry) => rowKey(entry) === row);
+      if (
+        !target ||
+        (expectedText != null &&
+          !target.text.trim().startsWith(expectedText.slice(0, 60)))
+      ) {
+        setError("That bookmarked line has changed since it was saved.");
+        return false;
+      }
+      setExpanded((currentExpanded) => ({
+        ...currentExpanded,
+        [file.path]: next,
+      }));
+      return true;
+    } catch (e) {
+      if (jumpGeneration.current === generation)
+        setError(e instanceof Error ? e.message : String(e));
+      return false;
+    }
   }
   useImperativeHandle(ref, () => ({
     scrollToFile: (path) => jump(path),
     scrollToNote: (note) => jump(note.file, note),
-    scrollToRow: (path, row) => jump(path, undefined, row),
+    scrollToRow: (path, row, expectedText) =>
+      jump(path, undefined, row, undefined, expectedText),
     resumeReading: (place) => jump(place.path, undefined, undefined, place),
     focusEditor: () => {
       requestAnimationFrame(() =>
@@ -624,11 +748,30 @@ export function DiffView({
       const range = expandRange(gap, settings.expand, direction);
       const from = range.from,
         end = range.to ?? from + 99999;
+      const params = new URLSearchParams({
+        path: file.path,
+        start: String(from),
+        end: String(end),
+        hash: file.hash,
+      });
       const result = await request<{ rows: DiffRow[] }>(
-        `/api/context?${new URLSearchParams({ path: file.path, start: String(from), end: String(end) })}`,
+        `/api/context?${params}`,
       );
-      const next = structuredClone(file);
-      insertContext(next, index, direction, result.rows, end - from + 1);
+      const current = displayedFiles.current.find(
+        (entry) => entry.path === file.path && entry.hash === file.hash,
+      );
+      if (!current) return;
+      const currentIndex = current.rows.findIndex((_, at) => {
+        const currentGap = gapOf(current, at);
+        return (
+          currentGap != null &&
+          currentGap.from === gap.from &&
+          currentGap.to === gap.to
+        );
+      });
+      if (currentIndex < 0) return;
+      const next = structuredClone(current);
+      insertContext(next, currentIndex, direction, result.rows, end - from + 1);
       setExpanded((current) => ({ ...current, [file.path]: next }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

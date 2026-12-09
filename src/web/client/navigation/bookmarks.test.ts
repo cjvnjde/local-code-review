@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   bmKey,
   bookmarkOf,
+  bookmarkIndex,
   bookmarksIn,
   orderBookmarks,
   stepAt,
@@ -34,6 +35,40 @@ describe("bookmarkOf", () => {
     const row = { t: "ctx", n: 3, o: 3, text: "x" };
     expect(bookmarkOf("a.ts", row).key).toBe(bookmarkOf("a.ts", row).key);
     expect(bmKey("a.ts", "n3")).toBe(bookmarkOf("a.ts", row).key);
+  });
+});
+
+describe("bookmarkIndex", () => {
+  test("recognizes hidden leading context by its new-side line anchor", () => {
+    const file: any = {
+      rows: [
+        { t: "hunk", text: "@@ -20,1 +20,1 @@" },
+        { t: "ctx", o: 20, n: 20, text: "end" },
+      ],
+    };
+    expect(bookmarkIndex(file, { a: "n10", text: "saved leading line" })).toBe(
+      0,
+    );
+  });
+
+  test("recognizes trailing context without DiffView's synthetic tail hunk", () => {
+    const file: any = {
+      rows: [
+        { t: "hunk", text: "@@ -1,2 +1,2 @@" },
+        { t: "add", n: 1, text: "changed" },
+        { t: "ctx", n: 10, o: 10, text: "last visible context" },
+      ],
+    };
+    expect(bookmarkIndex(file, { a: "n12", text: "saved trailing line" })).toBe(
+      file.rows.length,
+    );
+  });
+
+  test("does not place a bookmark on a changed line with the same line number", () => {
+    const file: any = {
+      rows: [{ t: "ctx", n: 10, o: 10, text: "changed content" }],
+    };
+    expect(bookmarkIndex(file, { a: "n10", text: "saved content" })).toBe(-1);
   });
 });
 

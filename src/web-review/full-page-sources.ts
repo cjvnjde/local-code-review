@@ -79,6 +79,7 @@ function documentSources(
     budget -= written;
   }
   return {
+    url: location.href,
     html: html.slice(0, maxHtml),
     truncated: html.length > maxHtml,
     partial: inline.length < nodes.length,
@@ -86,11 +87,22 @@ function documentSources(
   };
 }
 
+class PageRouteChanged extends Error {
+  constructor() {
+    super("The page changed during capture. Retry after the page settles.");
+  }
+}
+
 /** Capture-only text evidence. Never fetch URLs or render these sources as HTML. */
 export async function fullPageSources(
   cdp: Pick<Cdp, "send"> | null,
   session: string,
-  policy: { enabled: boolean; private: boolean; point: boolean },
+  policy: {
+    enabled: boolean;
+    private: boolean;
+    point: boolean;
+    expectedUrl?: string;
+  },
 ): Promise<ContextPartInput[]> {
   const omission = policy.private
     ? REDACTION_OMISSION
@@ -116,6 +128,15 @@ export async function fullPageSources(
       deadline - Date.now(),
     );
   }
+  async function checkRoute() {
+    if (!policy.expectedUrl) return;
+    const result = await send("Runtime.evaluate", {
+      expression: "location.href",
+      returnByValue: true,
+    });
+    if (result.exceptionDetails || result.result.value !== policy.expectedUrl)
+      throw new PageRouteChanged();
+  }
   const parts: ContextPartInput[] = [];
   const css: Source[] = [],
     js: Source[] = [];
@@ -138,6 +159,7 @@ export async function fullPageSources(
     if (result.exceptionDetails || !result.result.value)
       throw new Error("Document source snapshot was unavailable.");
     const snapshot = result.result.value as {
+      url?: string;
       html: string;
       truncated: boolean;
       partial: boolean;
@@ -148,6 +170,8 @@ export async function fullPageSources(
         truncated: boolean;
       }[];
     };
+    if (policy.expectedUrl && snapshot.url !== policy.expectedUrl)
+      throw new PageRouteChanged();
     const html = boundedText(snapshot.html, MAX_TEXT);
     parts.push({
       ...definitions[0]!,
@@ -172,7 +196,8 @@ export async function fullPageSources(
         entry.source,
       );
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof PageRouteChanged) throw error;
     parts.push({
       ...definitions[0]!,
       status: "unavailable",
@@ -183,6 +208,7 @@ export async function fullPageSources(
   }
   let resourceFailure = false;
   try {
+    await checkRoute();
     const { frameTree } = await send("Page.getResourceTree", {});
     const frames = [frameTree];
     let count = 0;
@@ -233,6 +259,13 @@ export async function fullPageSources(
       }
     }
   } catch {
+    resourceFailure = true;
+    partial = true;
+  }
+  try {
+    await checkRoute();
+  } catch (error) {
+    if (error instanceof PageRouteChanged) throw error;
     resourceFailure = true;
     partial = true;
   }

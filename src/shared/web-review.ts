@@ -33,6 +33,8 @@ export interface WebCapture {
     text: string;
     attributes: Record<string, string>;
     styles: Record<string, string>;
+    /** Capture-time proof that this textless name was unique in its selector scope. */
+    nameUnique?: true;
   };
   components: {
     framework: "React" | "Vue";
@@ -148,7 +150,8 @@ export function webCapture(value: unknown): WebCapture | null {
         typeof element.tag !== "string" ||
         typeof element.text !== "string" ||
         !strings(element.attributes) ||
-        !strings(element.styles))
+        !strings(element.styles) ||
+        (element.nameUnique !== undefined && element.nameUnique !== true))
     )
       return false;
     if (target.selector != null && typeof target.selector !== "string")
@@ -208,6 +211,9 @@ export function webCapture(value: unknown): WebCapture | null {
             text: target.element.text,
             attributes: target.element.attributes,
             styles: target.element.styles,
+            ...(target.element.nameUnique === true
+              ? { nameUnique: true as const }
+              : {}),
           },
         }
       : {}),

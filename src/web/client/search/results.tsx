@@ -101,7 +101,7 @@ export function SearchSuggestions({
         anchor={anchor}
         align="center"
         sideOffset={8}
-        className="z-40 w-[var(--anchor-width)]"
+        className="z-40 w-[min(32rem,calc(100vw-1rem))]"
       >
         <Autocomplete.Popup
           initialFocus={false}

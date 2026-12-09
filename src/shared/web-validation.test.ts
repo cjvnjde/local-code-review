@@ -5,6 +5,7 @@ import {
   webAnnotationImagesMatch,
 } from "./web-annotation.ts";
 import {
+  compactWebCapture,
   localWebUrl,
   webAnnotationTarget,
   webCapture,
@@ -48,6 +49,49 @@ const pngHeader = (width: number, height: number) => {
 };
 
 describe("capture validation boundaries", () => {
+  test("capture-time name uniqueness is a positive validated hint and stays outside the compact subject", () => {
+    const input = {
+      ...capture(),
+      context: { id: "a".repeat(64), label: "Historical capture" },
+      selector: "#named-action",
+      element: {
+        tag: "button",
+        text: "",
+        attributes: { name: "remove-alpha", "aria-label": "Remove Alpha" },
+        styles: {},
+        nameUnique: true as const,
+      },
+      selections: [
+        {
+          rect: { x: 1, y: 2, width: 3, height: 4 },
+          selector: "#nested-named-action",
+          element: {
+            tag: "button",
+            text: "",
+            attributes: { name: "remove-alpha" },
+            styles: {},
+            nameUnique: true as const,
+          },
+          components: [],
+        },
+      ],
+    };
+    const clean = webCapture(input)!;
+    expect(clean.element?.nameUnique).toBe(true);
+    expect(clean.selections?.[0]?.element?.nameUnique).toBe(true);
+    const compact = compactWebCapture(clean);
+    expect(compact.element).toBeUndefined();
+    expect(compact.selector).toBeUndefined();
+    expect(compact.selections).toBeUndefined();
+    for (const nameUnique of [false, "true", 1, null])
+      expect(
+        webCapture({
+          ...input,
+          element: { ...input.element, nameUnique },
+        }),
+      ).toBeNull();
+  });
+
   test("local URLs reject credential and hostname lookalikes while retaining local routes", () => {
     for (const url of [
       "http://localhost.evil/",

@@ -5,6 +5,7 @@ import {
   gapSize,
   hasTail,
   insertContext,
+  insertContextWindow,
   markTails,
   retitle,
 } from "./gaps.ts";
@@ -193,6 +194,41 @@ describe("insertContext", () => {
     insertContext(f, 4, "down", ctx(4, 6), 3);
     expect(f.wd).toBeUndefined();
     expect(f.ki).toBeUndefined();
+  });
+});
+
+describe("insertContextWindow", () => {
+  test("keeps hidden ranges on both sides of a bounded window", () => {
+    const f = sample();
+    const existingHeader = f.rows[4]!.text;
+
+    expect(insertContextWindow(f, 4, ctx(7, 8), true)).toBe(5);
+    expect(gapOf(f, 4)).toEqual({ from: 4, to: 6 });
+    expect(gapOf(f, 7)).toEqual({ from: 9, to: 10 });
+    expect(f.rows[7]!.text).toBe(existingHeader);
+  });
+
+  test("keeps the trailing gap after a deep window and removes it at EOF", () => {
+    const continuing = sample();
+    const finished = sample();
+    markTails([continuing, finished], 1);
+
+    const tail = continuing.rows.length - 1;
+    expect(insertContextWindow(continuing, tail, ctx(100, 102, 0), true)).toBe(
+      tail + 1,
+    );
+    expect(gapOf(continuing, tail)).toEqual({ from: 13, to: 99 });
+    expect(gapOf(continuing, continuing.rows.length - 1)).toEqual({
+      from: 103,
+      to: null,
+    });
+
+    const finalTail = finished.rows.length - 1;
+    expect(
+      insertContextWindow(finished, finalTail, ctx(100, 101, 0), false),
+    ).toBe(finalTail + 1);
+    expect(finished.rows.some((row: any) => row.tail)).toBe(false);
+    expect(gapOf(finished, finalTail)).toEqual({ from: 13, to: 99 });
   });
 });
 

@@ -8,8 +8,7 @@ import {
   X,
 } from "lucide-react";
 import type { DiffFile, DiffRow } from "../../../shared/review-types.ts";
-import { bookmarkOf, orderBookmarks } from "./bookmarks.ts";
-import { rowKey } from "../diff/model.ts";
+import { bookmarkIndex, bookmarkOf, orderBookmarks } from "./bookmarks.ts";
 import { useStored } from "../app/preferences.ts";
 import { useUi } from "../app/ui-preferences.tsx";
 import { Button } from "../components/ui/button.tsx";
@@ -34,13 +33,7 @@ export function useReadingNavigation(scope: string, files: DiffFile[]) {
         const file = files[fi];
         return {
           fi,
-          i:
-            file?.rows.findIndex(
-              (row) =>
-                row.t !== "hunk" &&
-                rowKey(row) === bookmark.a &&
-                row.text.trim().startsWith(bookmark.text.slice(0, 60)),
-            ) ?? -1,
+          i: file ? bookmarkIndex(file, bookmark) : -1,
         };
       }),
     [bookmarks, files],

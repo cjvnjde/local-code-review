@@ -3,20 +3,23 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readBlob } from "./blob.ts";
+import { readBlob, withMediaHashes } from "./blob.ts";
 import { runGit } from "./commands.ts";
 import {
   diffBase,
   diffSides,
   getDiff,
+  getDiffSnapshot,
   getFileContext,
   INDEX,
+  withStableDiffFile,
   validateDiff,
   WORKTREE,
 } from "./diff.ts";
@@ -50,6 +53,29 @@ const decode = (value: Uint8Array | null) =>
   value === null ? null : new TextDecoder().decode(value);
 
 describe("Git diff isolation and revision boundaries", () => {
+  test("option values that name refs are not pinned as revisions", async () => {
+    const root = await repository();
+    await writeFile(
+      path.join(root, "app.txt"),
+      "one\nHEAD.. marker\nthree\nfour\nfive\n",
+    );
+    const head = (await runGit(["rev-parse", "HEAD^{commit}"], root)).trim();
+
+    for (const [args, old] of [
+      [["-G", "HEAD"], INDEX],
+      [["-G", "HEAD.."], INDEX],
+      [["-G", "HEAD", "HEAD"], head],
+      [["-U", "HEAD"], head],
+      [["--unified", "HEAD"], head],
+      [["--inter-hunk-context", "3", "HEAD"], head],
+      [["--stat-width", "80", "HEAD"], head],
+    ] as const) {
+      const snapshot = await getDiffSnapshot(source(root, [...args]));
+      expect(snapshot.files.map((file) => file.path)).toContain("app.txt");
+      expect(snapshot.sides).toEqual({ old, new: WORKTREE });
+    }
+  });
+
   test("adding another changed file preserves the first file's viewed fingerprint", async () => {
     const root = await repository();
     const selected = source(root);
@@ -427,6 +453,479 @@ describe("Git diff isolation and revision boundaries", () => {
       "one\ntwo\nthree\nfour\nfive\n",
     );
     expect(await readBlob(root, "HEAD", renamed.path)).toBeNull();
+  });
+
+  test("copy detection retains the source path for before-side media", async () => {
+    const root = await repository();
+    const bytes = new Uint8Array([0, 12, 255, 34]);
+    await writeFile(path.join(root, "source.png"), bytes);
+    await runGit(["add", "--", "source.png"], root);
+    await commit(root, "add source image");
+    await writeFile(path.join(root, "copy.png"), bytes);
+
+    const selected = source(root, ["-C", "--find-copies-harder"]);
+    const files = await getDiff(selected);
+    const copy = files.find((file) => file.path === "copy.png");
+    expect(copy).toMatchObject({
+      path: "copy.png",
+      from: "source.png",
+      status: "added",
+    });
+    const sides = await diffSides(selected);
+    expect(await readBlob(root, sides.old, copy!.from!)).toEqual(bytes);
+    expect(await readBlob(root, sides.new, copy!.path)).toEqual(bytes);
+  });
+
+  test("a symmetric diff and its media share the current merge-base snapshot", async () => {
+    const root = await repository();
+    const original = new Uint8Array([0, 1, 1]);
+    const mainAsset = new Uint8Array([0, 2, 2]);
+    const featureAsset = new Uint8Array([0, 3, 3]);
+    await writeFile(path.join(root, "asset.png"), original);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "add baseline image");
+    const initialBase = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "feature"], root);
+    await writeFile(path.join(root, "feature.txt"), "feature branch\n");
+    await runGit(["add", "--", "feature.txt"], root);
+    await commit(root, "start feature");
+    const selected = source(root, ["main...feature"]);
+    const initial = await getDiffSnapshot(selected);
+    expect(initial.sides.old).toBe(initialBase);
+    expect(await readBlob(root, initial.sides.old, "asset.png")).toEqual(
+      original,
+    );
+
+    await runGit(["checkout", "main"], root);
+    await writeFile(path.join(root, "asset.png"), mainAsset);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "update main image");
+    const advancedBase = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "feature"], root);
+    await runGit(
+      ["-c", "commit.gpgsign=false", "merge", "--no-edit", "main"],
+      root,
+    );
+    await writeFile(path.join(root, "asset.png"), featureAsset);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "update feature image");
+
+    const current = await getDiffSnapshot(selected);
+    const currentAsset = current.files.find(
+      (file) => file.path === "asset.png",
+    );
+    expect(current.sides.old).toBe(advancedBase);
+    expect(currentAsset).toMatchObject({ path: "asset.png", binary: true });
+    expect(await readBlob(root, current.sides.old, "asset.png")).toEqual(
+      mainAsset,
+    );
+    expect(await readBlob(root, current.sides.new, "asset.png")).toEqual(
+      featureAsset,
+    );
+  });
+
+  test("context rejects stale and changed-then-reverted worktree snapshots", async () => {
+    const root = await repository();
+    const app = path.join(root, "app.txt");
+    await writeFile(app, "one\ntwo\nchanged\nfour\nfive\n");
+    const selected = source(root);
+    const [displayed] = await getDiff(selected);
+    expect(
+      await withStableDiffFile(
+        selected,
+        "app.txt",
+        displayed!.hash,
+        (snapshot) => getFileContext(snapshot, "app.txt", 2, 4),
+      ),
+    ).toEqual([
+      { t: "ctx", o: 2, n: 2, text: "two" },
+      { t: "ctx", o: 4, n: 4, text: "four" },
+    ]);
+    let reads = 0;
+
+    await writeFile(app, "one\ntwo\nchanged again\nfour\nfive\n");
+    await expect(
+      withStableDiffFile(
+        selected,
+        "app.txt",
+        displayed!.hash,
+        async (snapshot) => {
+          reads++;
+          return getFileContext(snapshot, "app.txt", 2, 4);
+        },
+      ),
+    ).rejects.toThrow("The Git diff changed while context was loading.");
+    expect(reads).toBe(0);
+
+    const current = (await getDiff(selected))[0]!;
+    const original = await readFile(app);
+    await expect(
+      withStableDiffFile(
+        selected,
+        "app.txt",
+        current.hash,
+        async (snapshot) => {
+          const temporary = path.join(root, "context-race.tmp");
+          await writeFile(temporary, "temporary edit\n");
+          await rename(temporary, app);
+          await writeFile(temporary, original);
+          await rename(temporary, app);
+          expect((await getDiff(selected))[0]!.hash).toBe(current.hash);
+          return getFileContext(snapshot, "app.txt", 2, 4);
+        },
+      ),
+    ).rejects.toThrow("The Git diff changed while context was loading.");
+  });
+
+  test("relative worktree paths keep their actual file identity during context reads", async () => {
+    const root = await repository();
+    const directory = path.join(root, "src");
+    const app = path.join(directory, "sample.txt");
+    const temporary = path.join(directory, "sample.tmp");
+    await mkdir(directory);
+    await writeFile(app, "one\ntwo\nthree\nfour\nfive\n");
+    await writeFile(path.join(root, "sr"), "ordinary file\n");
+    await runGit(["add", "--", "src/sample.txt", "sr"], root);
+    await commit(root, "add relative sample");
+    await writeFile(app, "one\ntwo\n--relative=src\nfour\nfive\n");
+
+    for (const [args, displayedPath] of [
+      [["--relative=src", "HEAD"], "sample.txt"],
+      [["--relative=unused", "--relative=src", "HEAD"], "sample.txt"],
+      [["--relative=unused", "--relative=sr", "HEAD"], "c/sample.txt"],
+      [["--relative=src", "--no-relative", "HEAD"], "src/sample.txt"],
+      [["--relative=src", "--no-relative", "--relative", "HEAD"], "sample.txt"],
+      [
+        ["--relative=src", "--no-relative", "--relative=", "HEAD"],
+        "src/sample.txt",
+      ],
+      [["-G", "--relative=src", "HEAD"], "src/sample.txt"],
+    ] as const) {
+      const selected = source(root, [...args]);
+      const [displayed] = await getDiff(selected);
+      expect(displayed?.path).toBe(displayedPath);
+      const original = await readFile(app);
+      if (displayedPath === "c/sample.txt") {
+        const stableRows = await withStableDiffFile(
+          selected,
+          displayed!.path,
+          displayed!.hash,
+          (snapshot) => getFileContext(snapshot, displayed!.path, 1, 2),
+        );
+        expect(stableRows).toContainEqual({
+          t: "ctx",
+          o: 1,
+          n: 1,
+          text: "one",
+        });
+      }
+      await expect(
+        withStableDiffFile(
+          selected,
+          displayed!.path,
+          displayed!.hash,
+          async (snapshot) => {
+            await writeFile(temporary, `prepended\n${original}`);
+            await rename(temporary, app);
+            try {
+              return await getFileContext(snapshot, displayed!.path, 1, 2);
+            } finally {
+              await writeFile(temporary, original);
+              await rename(temporary, app);
+            }
+          },
+        ),
+      ).rejects.toThrow("The Git diff changed while context was loading.");
+    }
+
+    const optionPath = path.join(root, "--relative=unused");
+    const optionTemporary = path.join(root, "relative-option.tmp");
+    await writeFile(optionPath, "before\n");
+    await runGit(["add", "--", "--relative=unused"], root);
+    await commit(root, "add relative-looking filename");
+    await writeFile(optionPath, "after\n");
+    const afterSeparator = source(root, ["HEAD", "--", "--relative=unused"]);
+    const [optionFile] = await getDiff(afterSeparator);
+    expect(optionFile?.path).toBe("--relative=unused");
+    const optionOriginal = await readFile(optionPath);
+    await expect(
+      withStableDiffFile(
+        afterSeparator,
+        optionFile!.path,
+        optionFile!.hash,
+        async (snapshot) => {
+          await writeFile(optionTemporary, `preface\n${optionOriginal}`);
+          await rename(optionTemporary, optionPath);
+          try {
+            return await getFileContext(snapshot, optionFile!.path, 1, 1);
+          } finally {
+            await writeFile(optionTemporary, optionOriginal);
+            await rename(optionTemporary, optionPath);
+          }
+        },
+      ),
+    ).rejects.toThrow("The Git diff changed while context was loading.");
+  });
+
+  test("context reads stay pinned when range refs move and return to the same patch hash", async () => {
+    const root = await repository();
+    const app = path.join(root, "app.txt");
+    const commitVersion = async (
+      shared: string,
+      delta: string,
+      label: string,
+    ) => {
+      await writeFile(
+        app,
+        ["one", shared, "three", "four", delta, "six", "seven"].join("\n") +
+          "\n",
+      );
+      await runGit(["add", "-A"], root);
+      await commit(root, label);
+      return (await runGit(["rev-parse", "HEAD"], root)).trim();
+    };
+    const before = await commitVersion(
+      "original shared context",
+      "before",
+      "old",
+    );
+    const after = await commitVersion(
+      "original shared context",
+      "after",
+      "new",
+    );
+    const temporaryBefore = await commitVersion(
+      "TRANSIENT shared context",
+      "before",
+      "temporary old",
+    );
+    const temporaryAfter = await commitVersion(
+      "TRANSIENT shared context",
+      "after",
+      "temporary new",
+    );
+    const updateRefs = async (base: string, target: string) => {
+      await runGit(["update-ref", "refs/heads/base", base], root);
+      await runGit(["update-ref", "refs/heads/target", target], root);
+    };
+
+    await updateRefs(before, after);
+    const selected = source(root, ["base..target"]);
+    const [displayed] = await getDiff(selected);
+    const rows = await withStableDiffFile(
+      selected,
+      displayed!.path,
+      displayed!.hash,
+      async (snapshot) => {
+        await updateRefs(temporaryBefore, temporaryAfter);
+        try {
+          return await getFileContext(snapshot, displayed!.path, 1, 3);
+        } finally {
+          await updateRefs(before, after);
+        }
+      },
+    );
+
+    expect((await getDiff(selected))[0]!.hash).toBe(displayed!.hash);
+    expect(rows[1]).toMatchObject({
+      t: "ctx",
+      n: 2,
+      o: 2,
+      text: "original shared context",
+    });
+  });
+
+  test("dot relative prefixes match Git's literal path stripping", async () => {
+    const root = await repository();
+    const dotFile = path.join(root, ".sample");
+    const dotDirectory = path.join(root, ".tools");
+    const dotToolFile = path.join(dotDirectory, "sample");
+    await mkdir(dotDirectory);
+    await writeFile(dotFile, "before\n");
+    await writeFile(dotToolFile, "before\n");
+    await runGit(["add", "--", ".sample", ".tools/sample"], root);
+    await commit(root, "add dot-prefixed paths");
+    await writeFile(dotFile, "after\n");
+    await writeFile(dotToolFile, "after\n");
+
+    for (const [args, paths] of [
+      [
+        ["--relative=.", "HEAD"],
+        [
+          ["sample", dotFile],
+          ["tools/sample", dotToolFile],
+        ],
+      ],
+      [
+        ["--relative", "HEAD"],
+        [
+          [".sample", dotFile],
+          [".tools/sample", dotToolFile],
+        ],
+      ],
+    ] as const) {
+      const selected = source(root, [...args]);
+      const files = await getDiff(selected);
+      for (const [displayedPath, actualPath] of paths) {
+        const displayed = files.find((file) => file.path === displayedPath);
+        expect(displayed).toBeDefined();
+        const temporary = `${actualPath}.tmp`;
+        const original = await readFile(actualPath);
+        await expect(
+          withStableDiffFile(
+            selected,
+            displayedPath,
+            displayed!.hash,
+            async (snapshot) => {
+              await writeFile(
+                temporary,
+                Buffer.concat([Buffer.from("preface\n"), original]),
+              );
+              await rename(temporary, actualPath);
+              try {
+                return await getFileContext(snapshot, displayedPath, 1, 1);
+              } finally {
+                await writeFile(temporary, original);
+                await rename(temporary, actualPath);
+              }
+            },
+          ),
+        ).rejects.toThrow("The Git diff changed while context was loading.");
+      }
+    }
+  });
+
+  test("copy-only patch hashes stay stable while media identity follows blob revisions", async () => {
+    const root = await repository();
+    const firstMedia = new Uint8Array([0, 10, 20, 30]);
+    const nextMedia = new Uint8Array([0, 40, 50, 60]);
+    const asset = path.join(root, "asset.png");
+    const copy = path.join(root, "copied.png");
+    await writeFile(asset, firstMedia);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "add first media");
+    const firstBase = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "target-one"], root);
+    await writeFile(copy, firstMedia);
+    await runGit(["add", "--", "copied.png"], root);
+    await commit(root, "copy first media");
+    const firstTarget = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "base-two", "main"], root);
+    await writeFile(asset, nextMedia);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "advance base media");
+    const nextBase = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "target-two", "base-two"], root);
+    await writeFile(copy, nextMedia);
+    await runGit(["add", "--", "copied.png"], root);
+    await commit(root, "copy next media");
+    const nextTarget = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    const selected = source(root, [
+      "-C",
+      "--find-copies-harder",
+      "base..target",
+    ]);
+    await runGit(["update-ref", "refs/heads/base", firstBase], root);
+    await runGit(["update-ref", "refs/heads/target", firstTarget], root);
+    const firstSnapshot = await getDiffSnapshot(selected);
+    const firstFiles = await withMediaHashes(
+      root,
+      firstSnapshot.files,
+      firstSnapshot.sides,
+    );
+    const firstCopy = firstFiles.find((file) => file.path === "copied.png")!;
+
+    await runGit(["update-ref", "refs/heads/base", nextBase], root);
+    await runGit(["update-ref", "refs/heads/target", nextTarget], root);
+    const nextSnapshot = await getDiffSnapshot(selected);
+    const nextFiles = await withMediaHashes(
+      root,
+      nextSnapshot.files,
+      nextSnapshot.sides,
+    );
+    const nextCopy = nextFiles.find((file) => file.path === "copied.png")!;
+
+    expect(firstCopy).toMatchObject({ from: "asset.png", status: "added" });
+    expect(nextCopy).toMatchObject({ from: "asset.png", status: "added" });
+    expect(firstCopy.hash).toBe(nextCopy.hash);
+    expect(firstCopy.mediaHash).not.toBe(nextCopy.mediaHash);
+    expect(
+      await readBlob(root, nextSnapshot.sides.old, nextCopy.from!),
+    ).toEqual(nextMedia);
+    expect(await readBlob(root, nextSnapshot.sides.new, nextCopy.path)).toEqual(
+      nextMedia,
+    );
+  });
+
+  test("rename-only patch hashes stay stable while media identity follows blob revisions", async () => {
+    const root = await repository();
+    const firstMedia = new Uint8Array([0, 11, 21, 31]);
+    const nextMedia = new Uint8Array([0, 41, 51, 61]);
+    const asset = path.join(root, "asset.png");
+    await writeFile(asset, firstMedia);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "add first media");
+    const firstBase = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "target-one"], root);
+    await runGit(["mv", "--", "asset.png", "renamed.png"], root);
+    await commit(root, "rename first media");
+    const firstTarget = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "base-two", "main"], root);
+    await writeFile(asset, nextMedia);
+    await runGit(["add", "--", "asset.png"], root);
+    await commit(root, "advance base media");
+    const nextBase = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    await runGit(["checkout", "-qb", "target-two", "base-two"], root);
+    await runGit(["mv", "--", "asset.png", "renamed.png"], root);
+    await commit(root, "rename next media");
+    const nextTarget = (await runGit(["rev-parse", "HEAD"], root)).trim();
+
+    const selected = source(root, ["-M", "base..target"]);
+    await runGit(["update-ref", "refs/heads/base", firstBase], root);
+    await runGit(["update-ref", "refs/heads/target", firstTarget], root);
+    const firstSnapshot = await getDiffSnapshot(selected);
+    const firstFiles = await withMediaHashes(
+      root,
+      firstSnapshot.files,
+      firstSnapshot.sides,
+    );
+    const firstRename = firstFiles.find((file) => file.path === "renamed.png")!;
+
+    await runGit(["update-ref", "refs/heads/base", nextBase], root);
+    await runGit(["update-ref", "refs/heads/target", nextTarget], root);
+    const nextSnapshot = await getDiffSnapshot(selected);
+    const nextFiles = await withMediaHashes(
+      root,
+      nextSnapshot.files,
+      nextSnapshot.sides,
+    );
+    const nextRename = nextFiles.find((file) => file.path === "renamed.png")!;
+
+    expect(firstRename).toMatchObject({
+      from: "asset.png",
+      status: "renamed",
+    });
+    expect(nextRename).toMatchObject({
+      from: "asset.png",
+      status: "renamed",
+    });
+    expect(firstRename.hash).toBe(nextRename.hash);
+    expect(firstRename.mediaHash).not.toBe(nextRename.mediaHash);
+    expect(
+      await readBlob(root, nextSnapshot.sides.old, nextRename.from!),
+    ).toEqual(nextMedia);
+    expect(
+      await readBlob(root, nextSnapshot.sides.new, nextRename.path),
+    ).toEqual(nextMedia);
   });
 });
 

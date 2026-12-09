@@ -5,6 +5,11 @@ import type {
 } from "../shared/review-types.ts";
 import { webReview, webReviewLines } from "../shared/web-review.ts";
 import { imageRegion, imageRegionLines } from "../shared/image-region.ts";
+import {
+  decodeNoteIdMarker,
+  encodeNoteIdMarker,
+  parseNoteId,
+} from "../shared/note-id.ts";
 
 /**
  * The review file is the conversation. It is written by lcr and appended to by the agent, and both
@@ -92,7 +97,8 @@ const RANGE = /^Diff under review:\s*`(.*)`\s*$/;
 const REVIEW_ID = /^Review id:\s*`(.*)`\s*$/;
 const BRANCH = /^Branch:\s*`(.*)`\s*$/;
 const BASE = /^Base:\s*`(.*)`\s*$/;
-const MARKER = /<!--\s*lcr:(.+?)\s*-->/;
+const MARKER = /<!--\s*lcr:(?!.*<!--\s*lcr:)(.+?)\s*-->\s*$/;
+const NOTE_MARKER = MARKER;
 /** Provenance line of a note continued from an earlier review: `<file>#<id>` of the original. */
 const FROM = /^<!--\s*lcr:from\s+(.+?)\s*-->\s*$/;
 const WEB = /^<!-- lcr:web (.+) -->$/;
@@ -114,7 +120,6 @@ const LEGACY = /^(.*?):(\d+(?:-\d+)?(?::\d+-\d+)?)$/;
 /** Closes the notes in a file this version wrote, whatever a reply above it left open. */
 const END = /^<!--\s*lcr:end\s*-->\s*$/;
 /** A note heading lcr wrote. Every id it mints carries `|` separators, which is what says so. */
-const SEALED_HEAD = /^###\s+.*<!--\s*lcr:[^>]*\|[^>]*-->\s*$/;
 /** A speaker line lcr wrote. */
 const SEALED_SAID = /^\*\*(?:Reviewer|Agent)\*\*\s*<!--\s*lcr:m[^>]*-->\s*$/i;
 /**
@@ -125,8 +130,15 @@ const SEALED_SAID = /^\*\*(?:Reviewer|Agent)\*\*\s*<!--\s*lcr:m[^>]*-->\s*$/i;
  * line by line. Reviewer prose inside a fence of its own is the exception the format accepts — it is
  * kept verbatim on disk, so a marker line written inside one still reads as structure.
  */
+const sealedHead = (line: string): boolean => {
+  if (!/^###\s+/.test(line)) return false;
+  const marker = MARKER.exec(line);
+  if (!marker) return false;
+  const id = decodeNoteIdMarker(marker[1]!.trim());
+  return !!id && !!parseNoteId(id);
+};
 const sealed = (line: string): boolean =>
-  END.test(line) || SEALED_HEAD.test(line) || SEALED_SAID.test(line);
+  END.test(line) || sealedHead(line) || SEALED_SAID.test(line);
 /**
  * Whether an unmarked heading still names a note: the whole review, a whole file, or a line range.
  * A file that lost a marker is read by its headings, so those keep starting a note even below a
@@ -409,16 +421,20 @@ function globalNote(id: string, body: string): ReviewNote {
 
 function readSection(section: RawSection): ReviewNote | null {
   const heading = section.heading;
-  const id = (MARKER.exec(heading)?.[1] ?? "").trim();
+  const marker = NOTE_MARKER.exec(heading);
+  const id = marker ? (decodeNoteIdMarker(marker[1]!.trim()) ?? "") : "";
   const key = heading.replace(MARKER, "").replace(OLD_SIDE, "").trim();
   if (!id && !key) return null;
 
+  const headingSide = OLD_SIDE.test(heading.replace(MARKER, ""))
+    ? "old"
+    : "new";
   const note: ReviewNote = {
     id,
     key,
     file: "",
     label: "",
-    side: OLD_SIDE.test(heading.replace(MARKER, "")) ? "old" : "new",
+    side: headingSide,
     start: 0,
     end: 0,
     body: "",
@@ -482,6 +498,7 @@ function readSection(section: RawSection): ReviewNote | null {
   }
 
   readOpening(note, before);
+  restoreMixedSide(note, key, headingSide);
   note.messages = messages
     .map((entry) => ({
       role: entry.role,
@@ -490,6 +507,33 @@ function readSection(section: RawSection): ReviewNote | null {
     }))
     .filter((entry) => !!entry.body);
   return note;
+}
+
+/** Mixed selections store exact row endpoints in the id and their chosen side/range in the heading. */
+function restoreMixedSide(
+  note: ReviewNote,
+  key: string,
+  headingSide: "new" | "old",
+) {
+  const anchor = parseNoteId(note.id);
+  if (!anchor) return;
+  const anchorSide = anchor.from.startsWith("o")
+    ? "old"
+    : anchor.from.startsWith("n")
+      ? "new"
+      : undefined;
+  const mixedCode =
+    note.code?.split("\n").some((line) => line.startsWith("+")) &&
+    note.code?.split("\n").some((line) => line.startsWith("-"));
+  if (!anchor.mixedSide && !(mixedCode && anchorSide !== headingSide)) return;
+
+  note.side = headingSide;
+  const label = LEGACY.exec(key)?.[2];
+  const range = label && /^(\d+)(?:-(\d+))?/.exec(label);
+  if (range) {
+    note.start = Number(range[1]);
+    note.end = Number(range[2] ?? range[1]);
+  }
 }
 
 /**
@@ -619,27 +663,29 @@ function readOpening(note: ReviewNote, lines: string[]): void {
   note.body = trimBlock(unescapeLines(body));
 }
 
-/**
- * Match the anchor suffix from the right: paths may themselves contain pipes and anchor-like names.
- * Older ids omit the stable reference, and character offsets are optional in either format.
- */
-const NOTE_ANCHOR =
-  /^(.*)\|([no]\d+|\*|@)\|([no]\d+|\*|@)(?:\|(\d+)-(\d+))?(?:\|#[^|]+)?$/;
-
 /** Path, label, and line range, taken from the id when it is there and from the heading when not. */
 function locate(note: ReviewNote, key: string): void {
-  const anchor = NOTE_ANCHOR.exec(note.id);
+  const anchor = parseNoteId(note.id);
   if (anchor) {
-    note.file = anchor[1]!;
-    if (anchor[4] != null) {
-      note.ca = Number(anchor[4]);
-      note.cb = Number(anchor[5]);
+    note.file = anchor.path;
+    if (anchor.ca != null) {
+      note.ca = anchor.ca;
+      note.cb = anchor.cb;
     }
-    if (anchor[2] === "*") note.scope = "file";
-    if (anchor[2] === GLOBAL_ANCHOR) note.scope = "global";
-    note.start = lineOf(anchor[2]!);
-    note.end = lineOf(anchor[3]!);
-    if (anchor[2]!.startsWith("o")) note.side = "old";
+    // A mixed-side selection cannot encode one numeric range in both anchors. Its heading records
+    // the chosen side and line range; keep that metadata while the id retains exact row geometry.
+    const anchorSide = anchor.from.startsWith("o")
+      ? "old"
+      : anchor.from.startsWith("n")
+        ? "new"
+        : undefined;
+    if (!anchor.mixedSide) {
+      note.start = lineOf(anchor.from);
+      note.end = lineOf(anchor.to);
+      if (anchorSide === "old") note.side = "old";
+    }
+    if (anchor.from === "*") note.scope = "file";
+    if (anchor.from === GLOBAL_ANCHOR) note.scope = "global";
   }
 
   // A heading alone only says "overall" when no id contradicts it: a file may be called anything.
@@ -828,12 +874,17 @@ export function applyComment(
 }
 
 export function renderNote(note: ReviewNote): string[] {
-  const marker = note.id ? ` <!-- lcr:${note.id.replace(/[<>]/g, "")} -->` : "";
+  const encoded = note.id ? encodeNoteIdMarker(note.id) : null;
+  const marker = encoded ? ` <!-- lcr:${encoded.value} -->` : "";
   const side =
     !note.scope && note.side === "old"
       ? " (line numbers before the change)"
       : "";
-  const out = [`### ${headingKey(note)}${side}${marker}`, ""];
+  const heading = headingKey(note)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  const out = [`### ${heading}${side}${marker}`, ""];
   if (note.triage) out.push(`Triage: ${note.triage} <!-- lcr:triage -->`, "");
   if (note.from)
     out.push(`<!-- lcr:from ${note.from.replace(/[<>]/g, "")} -->`, "");

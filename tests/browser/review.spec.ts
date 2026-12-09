@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { DEFAULT_UI_SETTINGS } from "../../src/shared/settings.ts";
+import { mintNoteId } from "../../src/shared/note-id.ts";
 import { PNG } from "pngjs";
 import type { TreeSitterStatus } from "../../src/shared/tree-sitter.ts";
 
@@ -81,6 +82,25 @@ async function reviewHeaders(request: APIRequestContext) {
   expect(response.ok()).toBe(true);
   const review = await response.json();
   return { "x-lcr-review": encodeURIComponent(review.file) };
+}
+async function appendAgentReply(reviewPath: string, body: string) {
+  const markdown = await readFile(reviewPath, "utf8");
+  const updated = markdown.replace(
+    "Status: pending",
+    `Status: answered\n\n**Agent** <!-- lcr:m 2026-11-11T10:00:00.000Z -->\n\n${body}`,
+  );
+  if (updated === markdown)
+    throw new Error("The seeded review did not contain a pending note.");
+  await writeFile(reviewPath, updated);
+}
+async function dismissTreeSitterNotice(page: Page) {
+  const notice = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "Missing Tree-sitter parsers" });
+  if (await notice.isVisible())
+    await notice
+      .getByRole("button", { name: "Close toast", exact: true })
+      .click();
 }
 
 test.beforeAll(async () => {
@@ -167,6 +187,212 @@ async function showFullConversations(page: Page) {
     .getByRole("menuitem", { name: "Full conversations", exact: true })
     .click();
 }
+
+test("compact search jumps close covering drawers and retain a panel draft", async ({
+  page,
+}) => {
+  await page.request.delete(`${url}/api/review`);
+  const comment = {
+    id: mintNoteId("", "*", "*"),
+    scope: "global" as const,
+    file: "",
+    start: 0,
+    end: 0,
+    body: "Mobile search draft seed [untracked.ts](lcr-file:untracked.ts)",
+  };
+  const saved = await page.request.post(`${url}/api/note`, {
+    headers: await reviewHeaders(page.request),
+    data: { comment, ask: false },
+  });
+  expect(saved.ok()).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url);
+
+  const sidebar = page.getByRole("complementary", { name: "Review notes" });
+  const fileDrawer = page.getByRole("complementary", {
+    name: "Changed files",
+  });
+  const pane = page.getByRole("region", { name: "Code diff" });
+  await page.getByRole("button", { name: "Show notes panel" }).click();
+  await showFullConversations(page);
+  const card = sidebar.getByRole("article").filter({
+    hasText: "Mobile search draft seed",
+  });
+  await card.getByRole("button", { name: "Reply", exact: true }).click();
+  const reply = sidebar.getByRole("textbox", {
+    name: "Note text",
+    exact: true,
+  });
+  await reply.fill("Keep this reply while navigating code.");
+
+  await card
+    .getByRole("button", { name: "Go to file untracked.ts", exact: true })
+    .click();
+  await expect(
+    pane.locator('[data-diff-kind="header"][data-file-path="untracked.ts"]'),
+  ).toBeInViewport();
+  await expect(sidebar).toBeVisible();
+  await expect(reply).toHaveValue("Keep this reply while navigating code.");
+
+  await page.getByRole("button", { name: "Show file sidebar" }).click();
+  await expect(fileDrawer).toBeVisible();
+  const search = page.getByRole("combobox", {
+    name: "Search review",
+    exact: true,
+  });
+  const suggestions = page.getByRole("listbox", {
+    name: "Search suggestions",
+  });
+  await search.fill("untracked.ts");
+  await suggestions
+    .getByRole("option")
+    .filter({ hasText: "untracked.ts · File" })
+    .click();
+  await expect(
+    pane.locator('[data-diff-kind="header"][data-file-path="untracked.ts"]'),
+  ).toBeInViewport();
+  await expect(sidebar).toBeHidden();
+  await expect(fileDrawer).toBeHidden();
+  await page.getByRole("button", { name: "Show notes panel" }).click();
+  await expect(reply).toHaveValue("Keep this reply while navigating code.");
+
+  await page.getByRole("button", { name: "Show file sidebar" }).click();
+  await search.fill("hello world");
+  await suggestions
+    .getByRole("option")
+    .filter({ hasText: "Added · new 2" })
+    .click();
+  await expect(
+    pane
+      .locator('[data-file-path="src/app.ts"] [data-code-cell]')
+      .filter({ hasText: "hello world" }),
+  ).toBeInViewport();
+  await expect(sidebar).toBeHidden();
+  await expect(fileDrawer).toBeHidden();
+  await page.getByRole("button", { name: "Show notes panel" }).click();
+  await expect(reply).toHaveValue("Keep this reply while navigating code.");
+  await page.request.delete(`${url}/api/review`);
+});
+
+test("reply toast uses current routing when a file leaves the compact diff", async ({
+  page,
+}) => {
+  await page.request.delete(`${url}/api/review`);
+  const comment = {
+    id: mintNoteId("src/deleted.ts", "*", "*"),
+    scope: "file" as const,
+    file: "src/deleted.ts",
+    start: 0,
+    end: 0,
+    body: "Conversation for a file leaving the diff",
+  };
+  const saved = await page.request.post(`${url}/api/note`, {
+    headers: await reviewHeaders(page.request),
+    data: { comment, ask: false },
+  });
+  expect(saved.ok()).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url);
+
+  const pane = page.getByRole("region", { name: "Code diff" });
+  await expect(
+    pane.locator('[data-diff-kind="header"][data-file-path="src/deleted.ts"]'),
+  ).toBeVisible();
+  const review = await (await page.request.get(`${url}/api/review`)).json();
+  const reviewPath = path.join(directory, review.file);
+  const deletedPath = path.join(directory, "src/deleted.ts");
+  try {
+    await appendAgentReply(reviewPath, "Keep this orphaned conversation open.");
+    const toast = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "New agent reply" });
+    await expect(toast).toBeVisible();
+
+    await writeFile(deletedPath, "old content\n");
+    await expect(
+      pane.locator(
+        '[data-diff-kind="header"][data-file-path="src/deleted.ts"]',
+      ),
+    ).toHaveCount(0);
+    await dismissTreeSitterNotice(page);
+    await toast.getByRole("button", { name: "View", exact: true }).click();
+
+    const sidebar = page.getByRole("complementary", { name: "Review notes" });
+    await expect(sidebar).toBeVisible();
+    await expect(
+      sidebar
+        .getByRole("article")
+        .filter({ hasText: "Conversation for a file leaving the diff" }),
+    ).toContainText("Keep this orphaned conversation open.");
+  } finally {
+    await page.request.delete(`${url}/api/review`);
+    await rm(deletedPath, { force: true });
+  }
+});
+
+test("reply toast closes compact notes when the note remains in the diff", async ({
+  page,
+}) => {
+  await page.request.delete(`${url}/api/review`);
+  const comment = {
+    id: mintNoteId("src/app.ts", "n2", "n2"),
+    file: "src/app.ts",
+    start: 2,
+    end: 2,
+    side: "new" as const,
+    body: "Inline conversation target",
+  };
+  const saved = await page.request.post(`${url}/api/note`, {
+    headers: await reviewHeaders(page.request),
+    data: { comment, ask: false },
+  });
+  expect(saved.ok()).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url);
+  await page.getByRole("button", { name: "Show notes panel" }).click();
+
+  const review = await (await page.request.get(`${url}/api/review`)).json();
+  const reviewPath = path.join(directory, review.file);
+  await appendAgentReply(reviewPath, "Use inline conversation navigation.");
+  const toast = page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "New agent reply" });
+  await expect(toast).toBeVisible();
+  await dismissTreeSitterNotice(page);
+  await toast.getByRole("button", { name: "View", exact: true }).click();
+
+  const sidebar = page.getByRole("complementary", { name: "Review notes" });
+  await expect(sidebar).toBeHidden();
+  await expect(
+    page
+      .getByRole("region", { name: "Code diff" })
+      .locator(`[data-note-id="${comment.id}"]`),
+  ).toBeInViewport();
+  await page.request.delete(`${url}/api/review`);
+});
+
+test("search suggestions stay readable at a 320 pixel viewport", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(url);
+  const search = page.getByRole("combobox", {
+    name: "Search review",
+    exact: true,
+  });
+  await search.fill("item2999");
+  const suggestions = page.getByRole("listbox", {
+    name: "Search suggestions",
+  });
+  const box = await suggestions.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.width).toBeGreaterThan(280);
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+  await expect(
+    suggestions.getByRole("option").filter({ hasText: "item2999" }),
+  ).toBeVisible();
+});
 
 test("Markdown preview formats the visible diff and follows context expansion", async ({
   page,
@@ -2058,6 +2284,7 @@ test("line, range and character gestures keep comments inline and protect draft 
     .getByRole("textbox", { name: "Note text" })
     .fill("Reverse multiline selection");
   await editor.getByRole("button", { name: "Save note", exact: true }).click();
+  await expect(editor).toHaveCount(0);
   const rangedReview = await (
     await page.request.get(`${url}/api/review`)
   ).json();
@@ -2437,6 +2664,7 @@ test("bookmarks, full review search, references and context stay usable across n
     name: "Delete note",
     exact: true,
   });
+  await dismissTreeSitterNotice(page);
   await card.getByRole("button", { name: "Reply", exact: true }).click();
   await card
     .getByRole("textbox", { name: "Note text", exact: true })
@@ -2801,6 +3029,9 @@ test("image-region comments, audio playback, preferences and the resume marker r
   await expect
     .poll(async () => (await ratioImage.boundingBox())!.width)
     .toBeGreaterThan(100);
+  await expect
+    .poll(async () => (await ratioImage.boundingBox())?.height || 0)
+    .toBeGreaterThan(0);
   const ratioBox = (await ratioImage.boundingBox())!;
   expect(ratioBox.width / ratioBox.height).toBeCloseTo(2, 1);
   await nav.locator('button[title="screenshot.svg"]').click();
@@ -2808,6 +3039,12 @@ test("image-region comments, audio playback, preferences and the resume marker r
     name: "After: screenshot.svg",
     exact: true,
   });
+  await expect(
+    pane.getByRole("img", {
+      name: "Before: screenshot.svg",
+      exact: true,
+    }),
+  ).toHaveCount(0);
   await expect(image).toBeInViewport();
   await expect
     .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
@@ -2822,6 +3059,12 @@ test("image-region comments, audio playback, preferences and the resume marker r
     .getByRole("button", { name: "Close drawing editor", exact: true })
     .click();
   await expect(page.locator("[data-review-editor]")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "Edit after image: screenshot.svg",
+      exact: true,
+    }),
+  ).toBeEnabled();
   const box = await image.boundingBox();
   await page.mouse.move(box!.x + 30, box!.y + 30);
   await page.mouse.down();
@@ -2854,6 +3097,12 @@ test("image-region comments, audio playback, preferences and the resume marker r
   });
   await nav.locator('button[title="sound.wav"]').click();
   await expect(pane.locator("audio[controls]")).toBeVisible();
+  expect(
+    new URL(
+      (await pane.locator("audio").getAttribute("src"))!,
+      url,
+    ).searchParams.get("hash"),
+  ).toBeTruthy();
   expect(
     (
       await page.request.get(
@@ -2904,6 +3153,117 @@ test("image-region comments, audio playback, preferences and the resume marker r
     .fill("Enter preference saves inline");
   await page.getByRole("textbox", { name: "Note text" }).press("Enter");
   await expect(editor).toHaveCount(0);
+});
+
+test("mounted image media reloads when the reviewed file hash changes", async ({
+  page,
+}) => {
+  const asset = path.join(directory, "media-revalidation.svg");
+  const svg = (width: number) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="32"><rect width="${width}" height="32" fill="#22c55e"/></svg>`;
+  try {
+    await writeFile(asset, svg(64));
+    await page.goto(url);
+    const navigation = page.getByRole("navigation");
+    const pane = page.getByRole("region", { name: "Code diff" });
+    await navigation.locator('button[title="media-revalidation.svg"]').click();
+    const image = pane.getByRole("img", {
+      name: "After: media-revalidation.svg",
+      exact: true,
+    });
+    await expect(image).toBeInViewport();
+    await expect
+      .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBe(64);
+    const firstSource = await image.getAttribute("src");
+    const firstHash = new URL(firstSource!, url).searchParams.get("hash");
+    const initialDiff = await (
+      await page.request.get(`${url}/api/diff`)
+    ).json();
+    const initialFile = initialDiff.files.find(
+      (file: { path: string }) => file.path === "media-revalidation.svg",
+    );
+    expect(firstHash).toBe(initialFile.mediaHash ?? initialFile.hash);
+
+    await writeFile(asset, svg(128));
+    await page
+      .getByRole("button", { name: "Refresh review", exact: true })
+      .click();
+    await expect.poll(() => image.getAttribute("src")).not.toBe(firstSource);
+    await expect
+      .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBe(128);
+    const updatedDiff = await (
+      await page.request.get(`${url}/api/diff`)
+    ).json();
+    const updatedFile = updatedDiff.files.find(
+      (file: { path: string }) => file.path === "media-revalidation.svg",
+    );
+    const updatedHash = new URL(
+      (await image.getAttribute("src"))!,
+      url,
+    ).searchParams.get("hash");
+    expect(updatedHash).toBe(updatedFile.mediaHash ?? updatedFile.hash);
+    expect(updatedHash).not.toBe(firstHash);
+  } finally {
+    await rm(asset, { force: true });
+  }
+});
+
+test("staged PNG copies show the source and copy in both media panes", async ({
+  page,
+}) => {
+  const originalDirectory = directory;
+  const copyRoot = await mkdtemp(path.join(tmpdir(), "lcr-copy-e2e-"));
+  const png = new PNG({ width: 32, height: 24 });
+  png.data.fill(0x5f);
+  const bytes = PNG.sync.write(png);
+  try {
+    await stop();
+    directory = copyRoot;
+    execFileSync("git", ["init", "--quiet"], { cwd: directory });
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    git("config", "commit.gpgsign", "false");
+    await writeFile(path.join(directory, "copy-source.png"), bytes);
+    git("add", "--", "copy-source.png");
+    git("commit", "--quiet", "-m", "add PNG source");
+    await writeFile(path.join(directory, "copy-target.png"), bytes);
+    git("add", "--", "copy-target.png");
+    await launch(["--cached", "-C", "--find-copies-harder"]);
+    await page.goto(url);
+
+    const navigation = page.getByRole("navigation");
+    await navigation.locator('button[title="copy-target.png"]').click();
+    const pane = page.getByRole("region", { name: "Code diff" });
+    const before = pane.getByRole("img", {
+      name: "Before: copy-target.png",
+      exact: true,
+    });
+    const after = pane.getByRole("img", {
+      name: "After: copy-target.png",
+      exact: true,
+    });
+    await expect(before).toBeVisible();
+    await expect(after).toBeVisible();
+    await expect(before).toHaveAttribute("src", /side=old/);
+    await expect(after).toHaveAttribute("src", /side=new/);
+    for (const image of [before, after]) {
+      await expect
+        .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBe(32);
+      const response = await page.request.get(
+        new URL((await image.getAttribute("src"))!, url).href,
+      );
+      expect(response.ok()).toBe(true);
+      expect(await response.body()).toEqual(bytes);
+    }
+  } finally {
+    await stop();
+    directory = originalDirectory;
+    await rm(copyRoot, { recursive: true, force: true });
+    await launch();
+  }
 });
 
 test("sidebar dragging survives a delayed initial preference response", async ({

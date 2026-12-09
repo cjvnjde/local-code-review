@@ -208,7 +208,7 @@ export function ReviewLayout({
     <ResizablePanelGroup
       orientation="horizontal"
       id="review-panes"
-      className="review-panes min-h-0 flex-1"
+      className="review-panes max-xl:isolate min-h-0 flex-1"
       elementRef={group}
       data-panel-motion={motion.enabled || undefined}
       resizeTargetMinimumSize={{ fine: 20, coarse: 28 }}

@@ -18,6 +18,7 @@ import {
 } from "bun:test";
 import { createHub } from "./events.ts";
 import type { Hub } from "./events.ts";
+import { DiffSnapshotChangedError } from "../git/diff.ts";
 import { createSession } from "../review/session.ts";
 import { repoId, startServer } from "./http.ts";
 import type { ServerOptions } from "./http.ts";
@@ -1687,6 +1688,43 @@ describe("general API routes", () => {
     expect(calls).toEqual([["src/app.ts", 2, 5]]);
   });
 
+  test("context forwards the displayed file fingerprint", async () => {
+    const calls: unknown[][] = [];
+    const started = await startTestServer({
+      getContext: async (...args) => {
+        calls.push(args);
+        return [{ t: "ctx", o: 2, n: 2, text: "kept" }];
+      },
+    });
+
+    const response = await request(
+      started,
+      "/api/context?path=src%2Fapp.ts&start=2&end=5&hash=visible-hash",
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([["src/app.ts", 2, 5, "visible-hash"]]);
+  });
+
+  test("a context fingerprint that no longer matches returns 409", async () => {
+    const started = await startTestServer({
+      getContext: async () => {
+        throw new DiffSnapshotChangedError();
+      },
+    });
+
+    const response = await request(
+      started,
+      "/api/context?path=src%2Fapp.ts&start=2&end=5&hash=stale-hash",
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error:
+        "The Git diff changed while context was loading. Refresh the diff and try again.",
+    });
+  });
+
   test("unknown routes return a plain 404", async () => {
     const started = await startTestServer();
 
@@ -1876,6 +1914,56 @@ describe("blob API", () => {
     expect(reads).toBe(0);
   });
 
+  test("mediaHash binds blob bytes to the displayed version and ETag", async () => {
+    let mediaHash = "first-media";
+    let bytes = new Uint8Array([1, 2, 3]);
+    const reads: string[] = [];
+    const started = await startTestServer({
+      getDiff: async () => [diffFile({ mediaHash })],
+      readBlob: async (side) => {
+        reads.push(side);
+        return bytes;
+      },
+    });
+
+    const first = await request(
+      started,
+      "/api/blob?path=assets%2Flogo.png&side=old&hash=first-media",
+    );
+    expect(first.status).toBe(200);
+    expect(first.headers.get("etag")).toBe('"first-media-old"');
+    expect(await first.bytes()).toEqual(bytes);
+
+    mediaHash = "second-media";
+    bytes = new Uint8Array([4, 5, 6]);
+    const stale = await request(
+      started,
+      "/api/blob?path=assets%2Flogo.png&side=old&hash=first-media",
+    );
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({
+      error:
+        "The media changed since this diff was displayed. Refresh the diff and try again.",
+    });
+    expect(reads).toEqual(["old"]);
+
+    const current = await request(
+      started,
+      "/api/blob?path=assets%2Flogo.png&side=old&hash=second-media",
+      { headers: { "if-none-match": '"first-media-old"' } },
+    );
+    expect(current.status).toBe(200);
+    expect(current.headers.get("etag")).toBe('"second-media-old"');
+    expect(await current.bytes()).toEqual(bytes);
+
+    const compatible = await request(
+      started,
+      "/api/blob?path=assets%2Flogo.png&side=old",
+    );
+    expect(compatible.status).toBe(200);
+    expect(await compatible.bytes()).toEqual(bytes);
+  });
+
   test("the old side of a rename is read under its former path", async () => {
     const calls: unknown[][] = [];
     const started = await startTestServer({
@@ -1886,7 +1974,7 @@ describe("blob API", () => {
         }),
       ],
       readBlob: async (...args) => {
-        calls.push(args);
+        calls.push(args.slice(0, 2));
         return new TextEncoder().encode("old picture");
       },
     });
@@ -1898,6 +1986,34 @@ describe("blob API", () => {
 
     expect(response.status).toBe(200);
     expect(calls).toEqual([["old", "assets/old-logo.png"]]);
+  });
+
+  test("the old side of a copy is read from its source path", async () => {
+    const calls: unknown[][] = [];
+    const started = await startTestServer({
+      getDiff: async () => [
+        diffFile({
+          path: "assets/copy.png",
+          from: "assets/source.png",
+          status: "added",
+          binary: true,
+        }),
+      ],
+      readBlob: async (...args) => {
+        calls.push(args.slice(0, 2));
+        return new Uint8Array([0, 12, 255, 34]);
+      },
+    });
+
+    const response = await request(
+      started,
+      "/api/blob?path=assets%2Fcopy.png&side=old",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(await response.bytes()).toEqual(new Uint8Array([0, 12, 255, 34]));
+    expect(calls).toEqual([["old", "assets/source.png"]]);
   });
 
   test("rejects absent sides before trying to read them", async () => {

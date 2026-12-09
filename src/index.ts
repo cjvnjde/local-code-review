@@ -4,7 +4,7 @@ import { createManagedAgent } from "./agent/managed-agent.ts";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { readAttachment, saveAttachment } from "./review/attach.ts";
-import { readBlob } from "./git/blob.ts";
+import { readBlob, withMediaHashes } from "./git/blob.ts";
 import { openInBrowser } from "./browser/open.ts";
 import { HELP, parseArgs } from "./cli/args.ts";
 import { runContextCli } from "./cli/context.ts";
@@ -26,10 +26,13 @@ import {
   diffSides,
   fingerprint,
   getDiff,
+  getDiffSnapshot,
   getFileContext,
   resolveWorktreeBase,
   validateDiff,
+  withStableDiffFile,
 } from "./git/diff.ts";
+import type { DiffSides, DiffSource } from "./git/diff.ts";
 import { openInEditor } from "./cli/editor.ts";
 import { createHub } from "./server/events.ts";
 import {
@@ -55,6 +58,7 @@ import { parseReview } from "./review/thread.ts";
 import { RELEASE_VERSION, VERSION } from "./version.ts";
 import { createWebReview } from "./web-review/controller.ts";
 import { isNoise, watchDir, watchTree } from "./server/watch.ts";
+import type { DiffFile } from "./shared/review-types.ts";
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -113,16 +117,18 @@ async function main() {
     gitIndexPath(repoRoot),
   ]);
   const backend = createTreeSitter({ enabled: options.treeSitter });
-  const syntax = createDiffSyntax(
-    (side, file) =>
-      readBlob(
-        repoRoot,
-        side === "old" ? sides.old : sides.new,
-        file,
-        MAX_SYNTAX_BYTES,
-      ),
-    backend,
-  );
+  const diffSidesByFile = new WeakMap<DiffFile, DiffSides>();
+  const syntaxFor = (blobSides: DiffSides) =>
+    createDiffSyntax(
+      (side, file) =>
+        readBlob(
+          repoRoot,
+          side === "old" ? blobSides.old : blobSides.new,
+          file,
+          MAX_SYNTAX_BYTES,
+        ),
+      backend,
+    );
   const session = createSession(repoRoot, options.outDir, range, {
     range,
     branch,
@@ -239,14 +245,39 @@ async function main() {
       getThemes: () => loadThemes(configFile),
       treeSitter,
       saveTheme: (draft) => saveTheme(draft, configFile),
-      getDiff: async () => syntax.files(await getDiff(diffSource)),
-      getContext: async (file, start, end) =>
-        syntax.context(
+      getDiff: async () => {
+        const snapshot = await getDiffSnapshot(diffSource);
+        const withMedia = await withMediaHashes(
+          repoRoot,
+          snapshot.files,
+          snapshot.sides,
+        );
+        const files = await syntaxFor(snapshot.sides).files(withMedia);
+        for (const file of files) diffSidesByFile.set(file, snapshot.sides);
+        return files;
+      },
+      getContext: async (file, start, end, hash) => {
+        const read = async (snapshot: DiffSource) => {
+          const [rows, snapshotSides] = await Promise.all([
+            getFileContext(snapshot, file, start, end),
+            diffSides(snapshot),
+          ]);
+          return syntaxFor(snapshotSides).context(file, rows);
+        };
+        return hash === undefined
+          ? read(diffSource)
+          : withStableDiffFile(diffSource, file, hash, read);
+      },
+      readBlob: (side, file, diffFile) => {
+        const blobSides = diffFile
+          ? (diffSidesByFile.get(diffFile) ?? sides)
+          : sides;
+        return readBlob(
+          repoRoot,
+          side === "old" ? blobSides.old : blobSides.new,
           file,
-          await getFileContext(diffSource, file, start, end),
-        ),
-      readBlob: (side, file) =>
-        readBlob(repoRoot, side === "old" ? sides.old : sides.new, file),
+        );
+      },
       // Beside the review file, because that is what a note's link to one resolves against.
       saveAttachment: (bytes, type, filename) =>
         saveAttachment(repoRoot, options.outDir, bytes, type, filename),

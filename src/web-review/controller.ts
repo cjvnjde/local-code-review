@@ -87,6 +87,7 @@ export function createWebReview(options: WebReviewOptions) {
   let browser: ReviewBrowser | null = null,
     sessionId = "",
     contextId = 0;
+  let documentRevision = 0;
   let scriptId = "",
     closing = false;
   let connectionAbort: AbortController | undefined;
@@ -330,6 +331,7 @@ export function createWebReview(options: WebReviewOptions) {
     capture: WebCapture,
     enabled: boolean,
     stored: Promise<WebCapture>,
+    checkView?: () => Promise<void>,
   ): Promise<ContextPartInput> {
     const part = {
       name: "full-page",
@@ -343,9 +345,11 @@ export function createWebReview(options: WebReviewOptions) {
         detail: "Full-page screenshot was disabled at capture time.",
       };
     try {
+      await checkView?.();
       const { cssContentSize: bounds, cssLayoutViewport: view } = await send(
         "Page.getLayoutMetrics",
       );
+      await checkView?.();
       // Capturing beyond the viewport resizes the live page in Chromium.
       // Reuse the captured frame if it already contains the whole document.
       if (
@@ -483,7 +487,10 @@ export function createWebReview(options: WebReviewOptions) {
       ? saveWebContext(options.repoRoot, options.outDir, metadata, extras)
       : metadata;
   }
-  async function screenshot(input: any): Promise<WebCapture> {
+  async function screenshot(
+    input: any,
+    expectedRevision = documentRevision,
+  ): Promise<WebCapture> {
     const settings = { ...contextSettings };
     if (input.contextSettings && typeof input.contextSettings === "object") {
       const captured = settingsSnapshot(input.contextSettings);
@@ -503,6 +510,7 @@ export function createWebReview(options: WebReviewOptions) {
       throw new Error(
         "Invalid page selection. Select an area in the reviewed localhost page.",
       );
+    const captureRevision = expectedRevision;
     const regions = redactionRegions(input.redactions, clean.viewport);
     const privacyParts: ContextPartInput[] = regions.length
       ? [
@@ -530,12 +538,22 @@ export function createWebReview(options: WebReviewOptions) {
           detail: REDACTION_OMISSION,
         }))
       : [];
+    async function checkDocument(expected: WebCapture) {
+      const actual = await evaluate("({url:location.href})");
+      if (documentRevision !== captureRevision || actual.url !== expected.url)
+        throw new Error(
+          "The page changed during capture. Retry after the page settles.",
+        );
+    }
     async function checkView(expected: WebCapture) {
       const actual = await evaluate(
         "({url:location.href,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,x:scrollX,y:scrollY})",
       );
+      if (documentRevision !== captureRevision || actual.url !== expected.url)
+        throw new Error(
+          "The page changed during capture. Retry after the page settles.",
+        );
       if (
-        actual.url !== expected.url ||
         actual.width !== expected.viewport.width ||
         actual.height !== expected.viewport.height ||
         actual.dpr !== expected.viewport.dpr ||
@@ -548,16 +566,14 @@ export function createWebReview(options: WebReviewOptions) {
     }
     if (clean.mode === "point") {
       await checkView(clean);
-      return pointCapture(
-        privateCapture(clean, regions),
-        settings,
-        regions.length
-          ? privacyParts
-          : [
-              htmlPart(input, settings),
-              ...(await evidenceParts(input, settings)),
-            ],
-      );
+      const parts = regions.length
+        ? privacyParts
+        : [
+            htmlPart(input, settings),
+            ...(await evidenceParts(input, settings)),
+          ];
+      await checkDocument(clean);
+      return pointCapture(privateCapture(clean, regions), settings, parts);
     }
     let page: { data: string };
     try {
@@ -595,24 +611,35 @@ export function createWebReview(options: WebReviewOptions) {
       };
       return capture;
     });
-    if (!settings.aiContext) return stored;
-    if (regions.length)
+    if (!settings.aiContext) {
+      const capture = await stored;
+      await checkDocument(clean);
+      return capture;
+    }
+    if (regions.length) {
+      const capture = await stored;
+      await checkDocument(clean);
       return saveWebContext(
         options.repoRoot,
         options.outDir,
-        await stored,
+        capture,
         privacyParts,
       );
+    }
     const [capture, sources, evidence, fullPage] = await Promise.all([
       stored,
       fullPageSources(browser?.cdp ?? null, sessionId, {
         enabled: settings.contextFullPage,
         private: false,
         point: false,
+        expectedUrl: clean.url,
       }),
       evidenceParts(input, settings),
-      fullPagePart(clean, settings.contextFullPage, stored),
+      fullPagePart(clean, settings.contextFullPage, stored, () =>
+        checkView(clean),
+      ),
     ]);
+    await checkDocument(clean);
     return saveWebContext(options.repoRoot, options.outDir, capture, [
       ...sources,
       htmlPart(input, settings),
@@ -630,8 +657,16 @@ export function createWebReview(options: WebReviewOptions) {
         "This evidence was redacted. Select fresh privacy regions in the live page and add a new capture; old masks cannot safely follow page changes.",
       );
     await open(); // A background page can suspend the animation frame that locates its capture.
+    const preparationRevision = documentRevision;
     const metadata = await api("prepare", note.web.before);
-    const capture = await screenshot(metadata);
+    if (
+      documentRevision !== preparationRevision ||
+      metadata.url !== note.web.before.url
+    )
+      throw new Error(
+        "The page changed during capture. Retry after the page settles.",
+      );
+    const capture = await screenshot(metadata, preparationRevision);
     return {
       capture,
       ...appendReplyCapture(note.id, capture),
@@ -640,6 +675,15 @@ export function createWebReview(options: WebReviewOptions) {
   }
   async function action(name: string, payload: any) {
     if (name === "context-settings") return { ...contextSettings };
+    if (name === "capture-identity") {
+      const revision = documentRevision;
+      const currentUrl = await evaluate("location.href");
+      if (revision !== documentRevision || payload.url !== currentUrl)
+        throw new Error(
+          "The page changed during capture. Retry after the page settles.",
+        );
+      return { url: currentUrl, revision };
+    }
     if (name === "page-status") return { theme };
     if (name === "notes")
       return {
@@ -766,7 +810,20 @@ export function createWebReview(options: WebReviewOptions) {
       const draft = hasDraft ? drafts.get(payload.draftId)! : null;
       if (draft && (draft.additional?.length ?? 0) >= 100)
         throw new Error("This note already has 100 additional selections.");
-      const capture = await screenshot(payload.capture);
+      const identity = payload.captureIdentity;
+      if (
+        identity !== undefined &&
+        (!Number.isSafeInteger(identity.revision) ||
+          identity.url !== payload.capture?.url ||
+          identity.revision !== documentRevision)
+      )
+        throw new Error(
+          "The page changed during capture. Retry after the page settles.",
+        );
+      const capture = await screenshot(
+        payload.capture,
+        identity?.revision ?? documentRevision,
+      );
       if (hasDraft) {
         const web: WebReview = draft ?? { before: capture, after: [] };
         if (draft) (web.additional ??= []).push(capture);
@@ -987,12 +1044,21 @@ export function createWebReview(options: WebReviewOptions) {
           }),
         );
         listeners.push(
-          cdp.on("Page.navigatedWithinDocument", (_, sid) => {
-            if (sid === attachedSession) diagnostics?.clear();
+          cdp.on("Page.navigatedWithinDocument", (event, sid) => {
+            if (sid === attachedSession && event.frameId === frame) {
+              documentRevision++;
+              diagnostics?.clear();
+            }
           }),
           cdp.on("Page.frameNavigated", (event, sid) => {
-            if (sid === attachedSession && !event.frame?.parentId)
+            if (
+              sid === attachedSession &&
+              !event.frame?.parentId &&
+              event.frame?.id === frame
+            ) {
+              documentRevision++;
               diagnostics?.clear();
+            }
           }),
         );
         listeners.push(
@@ -1050,7 +1116,8 @@ export function createWebReview(options: WebReviewOptions) {
             // checks also need to stay responsive while a capture is in progress.
             if (
               message.action === "context-settings" ||
-              message.action === "page-status"
+              message.action === "page-status" ||
+              message.action === "capture-identity"
             )
               void work();
             else queue = queue.then(work, work);

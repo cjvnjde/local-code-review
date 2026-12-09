@@ -49,9 +49,9 @@ export function diffRangeLabel(diffArgs: string[]): string {
  * a base git cannot resolve is recorded as nothing, which matches any.
  */
 export async function diffBase(source: DiffSource): Promise<string> {
-  const revs = source.diffArgs
-    .slice(0, whereDashDash(source.diffArgs))
-    .filter((arg) => !arg.startsWith("-"));
+  const revs = revisionArgumentIndexes(source.diffArgs).map(
+    (index) => source.diffArgs[index]!,
+  );
   const short = (rev: string) =>
     runGit(
       ["rev-parse", "--short=12", `${rev || "HEAD"}^{commit}`],
@@ -78,6 +78,83 @@ const whereDashDash = (args: string[]) => {
   const at = args.indexOf("--");
   return at < 0 ? args.length : at;
 };
+
+/** Options whose values Git accepts as the next argv item instead of with `=`. */
+const DIFF_OPTIONS_WITH_VALUE = new Set([
+  "-G",
+  "-I",
+  "-O",
+  "-S",
+  "--anchored",
+  "--color-moved-ws",
+  "--diff-algorithm",
+  "--diff-filter",
+  "--dst-prefix",
+  "--find-object",
+  "--ignore-matching-lines",
+  "--inter-hunk-context",
+  "--line-prefix",
+  "--output",
+  "--output-indicator-context",
+  "--output-indicator-new",
+  "--output-indicator-old",
+  "--pathspec-from-file",
+  "--rotate-to",
+  "--skip-to",
+  "--src-prefix",
+  "--stat-graph-width",
+  "--stat-name-width",
+  "--stat-width",
+  "--word-diff-regex",
+  "--ws-error-highlight",
+  "-o",
+]);
+
+/** Positional commit/path arguments, excluding values consumed by diff options. */
+function revisionArgumentIndexes(args: string[]): number[] {
+  const end = whereDashDash(args);
+  const indexes: number[] = [];
+  for (let index = 0; index < end; index++) {
+    const arg = args[index]!;
+    if (arg.startsWith("-")) {
+      if (DIFF_OPTIONS_WITH_VALUE.has(arg)) index++;
+      continue;
+    }
+    indexes.push(index);
+  }
+  return indexes;
+}
+
+/** The effective relative prefix, or undefined when Git leaves paths repository-relative. */
+function relativePathPrefix(args: string[]): string | undefined {
+  let enabled = false;
+  let explicitPrefix: string | undefined;
+  for (let index = 0; index < whereDashDash(args); index++) {
+    const arg = args[index]!;
+    if (arg === "--relative") enabled = true;
+    else if (arg === "--no-relative") enabled = false;
+    else if (arg.startsWith("--relative=")) {
+      enabled = true;
+      explicitPrefix = arg.slice("--relative=".length);
+    }
+    if (DIFF_OPTIONS_WITH_VALUE.has(arg)) index++;
+  }
+  return enabled ? explicitPrefix : undefined;
+}
+
+/** Git may strip a relative prefix from the middle of a path, so keep both spellings. */
+function worktreeEvidencePaths(
+  repoRoot: string,
+  filePath: string,
+  relative: string | undefined,
+): string[] {
+  if (relative === undefined) return [path.resolve(repoRoot, filePath)];
+  const candidates = [
+    path.resolve(repoRoot, relative || ".", filePath),
+    ...(relative ? [path.resolve(repoRoot, `${relative}${filePath}`)] : []),
+  ];
+  return [...new Set(candidates)];
+}
 
 /** The new side is the working tree as it stands, which is no revision at all. */
 export const WORKTREE = "";
@@ -114,7 +191,9 @@ async function forwardDiffSides(source: DiffSource): Promise<DiffSides> {
     };
   }
   const args = source.diffArgs.slice(0, whereDashDash(source.diffArgs));
-  const revs = args.filter((arg) => !arg.startsWith("-"));
+  const revs = revisionArgumentIndexes(source.diffArgs).map(
+    (index) => source.diffArgs[index]!,
+  );
   const staged = args.some((arg) => arg === "--cached" || arg === "--staged");
   const symmetric = revs.find((arg) => arg.includes("..."));
   if (symmetric) {
@@ -158,6 +237,182 @@ async function isCommit(repoRoot: string, rev: string): Promise<boolean> {
 
 export async function getDiff(source: DiffSource): Promise<DiffFile[]> {
   return parseDiff(await readDiff(source));
+}
+
+async function resolveCommit(
+  repoRoot: string,
+  revision: string,
+): Promise<string> {
+  return (
+    await runGit(
+      ["rev-parse", "--verify", `${revision || "HEAD"}^{commit}`],
+      repoRoot,
+    )
+  ).trim();
+}
+
+/** Pins commit refs in a diff while leaving its worktree and index sides live. */
+async function pinDiffSource(source: DiffSource): Promise<DiffSource> {
+  if (!source.diffArgs.length) {
+    const base =
+      source.worktreeBase ?? (await resolveWorktreeBase(source.repoRoot));
+    if (await isCommit(source.repoRoot, base)) {
+      return {
+        ...source,
+        worktreeBase: await resolveCommit(source.repoRoot, base),
+      };
+    }
+    return source.worktreeBase === undefined
+      ? { ...source, worktreeBase: base }
+      : source;
+  }
+
+  const revisionIndexes = revisionArgumentIndexes(source.diffArgs);
+  const rangeIndex = revisionIndexes.find((index) =>
+    source.diffArgs[index]!.includes(".."),
+  );
+  if (rangeIndex !== undefined) {
+    const range = source.diffArgs[rangeIndex]!;
+    const symmetric = range.includes("...");
+    const delimiter = symmetric ? "..." : "..";
+    const [left, right] = range.split(delimiter, 2) as [string, string];
+    if (
+      (!left || (await isCommit(source.repoRoot, left))) &&
+      (!right || (await isCommit(source.repoRoot, right)))
+    ) {
+      const [before, after] = await Promise.all([
+        resolveCommit(source.repoRoot, left),
+        resolveCommit(source.repoRoot, right),
+      ]);
+      const pinnedLeft = symmetric
+        ? (await runGit(["merge-base", before, after], source.repoRoot)).trim()
+        : before;
+      const diffArgs = [...source.diffArgs];
+      diffArgs[rangeIndex] = `${pinnedLeft}..${after}`;
+      return { ...source, diffArgs };
+    }
+  }
+
+  let changed = false;
+  const diffArgs = [...source.diffArgs];
+  for (const index of revisionIndexes) {
+    const revision = diffArgs[index]!;
+    if (
+      revision.startsWith("-") ||
+      !(await isCommit(source.repoRoot, revision))
+    )
+      continue;
+    diffArgs[index] = await resolveCommit(source.repoRoot, revision);
+    changed = true;
+  }
+  return changed ? { ...source, diffArgs } : source;
+}
+
+/** The file list and blob revisions observed for one server response. */
+export interface DiffSnapshot {
+  files: DiffFile[];
+  sides: DiffSides;
+}
+
+/**
+ * Reads a diff and the revisions behind its media from one Git snapshot. A symmetric range is
+ * resolved to commit ids before running the diff, so a moving merge base cannot put its rows and
+ * before-side blobs on different revisions.
+ */
+export async function getDiffSnapshot(
+  source: DiffSource,
+): Promise<DiffSnapshot> {
+  const pinnedSource = await pinDiffSource(source);
+  const [files, sides] = await Promise.all([
+    getDiff(pinnedSource),
+    diffSides(pinnedSource),
+  ]);
+  return { files, sides };
+}
+
+/**
+ * Runs a context read only while the requested displayed file fingerprint still matches Git.
+ * Checking both sides catches persistent edits; filesystem identity also catches a live-side edit
+ * that gets reverted while the context is being collected.
+ */
+export async function withStableDiffFile<T>(
+  source: DiffSource,
+  filePath: string,
+  hash: string,
+  read: (snapshot: DiffSource) => Promise<T>,
+): Promise<T> {
+  const snapshot = await pinDiffSource(source);
+  const initialEvidence = await diffEvidence(snapshot, filePath);
+  const assertCurrent = async () => {
+    const file = (await getDiff(snapshot)).find(
+      (entry) => entry.path === filePath,
+    );
+    if (!file || file.hash !== hash) throw new DiffSnapshotChangedError();
+    if ((await diffEvidence(snapshot, filePath)) !== initialEvidence)
+      throw new DiffSnapshotChangedError();
+  };
+
+  await assertCurrent();
+  const result = await read(snapshot);
+  await assertCurrent();
+  return result;
+}
+
+async function diffEvidence(
+  source: DiffSource,
+  filePath: string,
+): Promise<string> {
+  const sides = await diffSides(source);
+  const dynamicSides = new Set([sides.old, sides.new]);
+  const evidence: string[] = [sides.old, sides.new];
+  if (dynamicSides.has(WORKTREE)) {
+    const relative = relativePathPrefix(source.diffArgs);
+    const root = path.resolve(source.repoRoot);
+    const stamps = await Promise.all(
+      worktreeEvidencePaths(root, filePath, relative).map(async (fullPath) => [
+        fullPath,
+        fullPath !== root && !fullPath.startsWith(root + path.sep)
+          ? "outside-repository"
+          : await fileStamp(fullPath),
+      ]),
+    );
+    evidence.push(...stamps.map(([fullPath, stamp]) => `${fullPath}:${stamp}`));
+  }
+  if (dynamicSides.has(INDEX) || dynamicSides.has(WORKTREE))
+    evidence.push(await fileStamp(await gitIndexPath(source.repoRoot)));
+  return evidence.join("\0");
+}
+
+/** Metadata detects a live worktree or index edit that was reverted during the context read. */
+async function fileStamp(filePath: string): Promise<string> {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    return [
+      info.dev,
+      info.ino,
+      info.mode,
+      info.size,
+      info.mtimeNs,
+      info.ctimeNs,
+    ].join(":");
+  } catch (error) {
+    if (
+      ["ENOENT", "ENOTDIR"].includes(
+        (error as NodeJS.ErrnoException).code ?? "",
+      )
+    )
+      return "missing";
+    throw error;
+  }
+}
+
+export class DiffSnapshotChangedError extends Error {
+  constructor() {
+    super(
+      "The Git diff changed while context was loading. Refresh the diff and try again.",
+    );
+    this.name = "DiffSnapshotChangedError";
+  }
 }
 
 /** Check Git's arguments without staging untracked files or opening review resources. */
@@ -447,6 +702,15 @@ export function parseDiff(raw: string): DiffFile[] {
       if (line.startsWith("rename to ")) {
         file.status = "renamed";
         file.path = headerPath(line.slice("rename to ".length));
+        continue;
+      }
+      if (line.startsWith("copy from ")) {
+        file.from = headerPath(line.slice("copy from ".length));
+        file.status = "added";
+        continue;
+      }
+      if (line.startsWith("copy to ")) {
+        file.path = headerPath(line.slice("copy to ".length));
         continue;
       }
       if (line.startsWith("+++ ")) {

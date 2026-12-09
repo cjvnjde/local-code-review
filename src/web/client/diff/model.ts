@@ -3,10 +3,27 @@ import type {
   DiffRow,
   ReviewComment,
 } from "../../../shared/review-types.ts";
-import { mintNoteId } from "../../../shared/note-id.ts";
+import { mintNoteId, parseNoteId } from "../../../shared/note-id.ts";
 
 export const rowKey = (row: DiffRow) =>
   row.n != null ? `n${row.n}` : `o${row.o}`;
+
+/** Resolve selection endpoints after context rows have shifted their array indices. */
+export function rowRange(file: DiffFile, from: string, to: string) {
+  const index = (key: string) =>
+    file.rows.findIndex((row) => row.t !== "hunk" && rowKey(row) === key);
+  const first = index(from);
+  const last = index(to);
+  return first < 0 || last < 0 ? null : { from: first, to: last };
+}
+
+export function rowKeysBetween(file: DiffFile, from: number, to: number) {
+  return file.rows
+    .slice(Math.min(from, to), Math.max(from, to) + 1)
+    .filter((row) => row.t !== "hunk")
+    .map(rowKey);
+}
+
 export function makeComment(
   file?: DiffFile,
   from?: number,
@@ -117,9 +134,14 @@ export function placeNote(
   note: Pick<ReviewComment, "id" | "file" | "scope" | "code" | "side">,
 ): Placement | null {
   if (!note.id || note.file !== file.path || note.scope) return null;
-  const [a, b] = note.id.slice(file.path.length + 1).split("|");
-  const from = file.rows.findIndex((r) => r.t !== "hunk" && rowKey(r) === a);
-  const to = file.rows.findIndex((r) => r.t !== "hunk" && rowKey(r) === b);
+  const anchor = parseNoteId(note.id);
+  if (!anchor || anchor.path !== file.path) return null;
+  const from = file.rows.findIndex(
+    (r) => r.t !== "hunk" && rowKey(r) === anchor.from,
+  );
+  const to = file.rows.findIndex(
+    (r) => r.t !== "hunk" && rowKey(r) === anchor.to,
+  );
   const text = (rows: DiffRow[]) =>
     rows.filter((r) => r.t !== "hunk").map((r) => r.text.trim());
   const captured = (note.code || "")

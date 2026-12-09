@@ -114,7 +114,12 @@ export async function saveWebContext(
     rect,
     selector,
     ...(element
-      ? { tag: element.tag, text: element.text, attributes: element.attributes }
+      ? {
+          tag: element.tag,
+          text: element.text,
+          attributes: element.attributes,
+          ...(element.nameUnique === true ? { nameUnique: true } : {}),
+        }
       : {}),
     components,
   }));
