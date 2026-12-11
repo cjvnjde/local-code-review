@@ -1,6 +1,0 @@
-# Project defaults. <checkout>/.orchestrate.conf overrides individual keys.
-review=deep-review
-qa=ui-testing
-base=origin/main
-# Seconds for one Herdr wait call.
-wait_max=55
