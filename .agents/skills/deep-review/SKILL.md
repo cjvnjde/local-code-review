@@ -1,13 +1,13 @@
 ---
 name: deep-review
-description: Review an lcr change or branch for concrete regressions across Git, persistence, server, browser and standalone boundaries. Use for a requested in-depth code review or the review stage of orchestrated work.
+description: Review an lcr change or branch for concrete regressions across Git, persistence, server, browser and standalone boundaries. Use for a requested in-depth code review.
 ---
 
 # Deep review of lcr changes
 
-Start with the user's requested behavior and review target. For a branch, resolve the requested base (the PR target when known) with `git merge-base HEAD <base>`. Review commits since that point, staged and unstaged changes, and relevant untracked files. For a working-tree or commit review, use that scope directly. State the comparison you actually used. When a branch base is ambiguous, inspect upstream and remote HEAD before choosing one. Account for earlier user changes separately when the lead supplied a run baseline.
+Start with the user's requested behavior and review target. For a branch, resolve the requested base (the PR target when known) with `git merge-base HEAD <base>`. Review commits since that point, staged and unstaged changes, and relevant untracked files. For a working-tree or commit review, use that scope directly. State the comparison you actually used. When a branch base is ambiguous, inspect upstream and remote HEAD before choosing one. Account for earlier user changes separately when a baseline commit is given.
 
-Read AGENTS.md and use docs/development.md to locate the changed entry points and relevant skills. Trace a changed path from its caller through the implementation to its visible or persisted result. Inspect both sides of contracts shared by workers. Choose the checks that match the diff:
+Read AGENTS.md and use docs/development.md to locate the changed entry points and relevant skills. Trace a changed path from its caller through the implementation to its visible or persisted result. Inspect both sides of every shared contract. Choose the checks that match the diff:
 
 - For Git and Markdown persistence, follow a note through save, reload and a concurrent agent reply. Check older review data and failures partway through a write.
 - For React and live updates, trace stable note identity, dirty drafts, focus and scroll position across refetches and navigation. Use ui-testing for claims that need browser evidence.

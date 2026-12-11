@@ -8,11 +8,6 @@ libraries and clear React components over custom infrastructure.
 Read and follow the skills relevant to the task; don't load the entire catalog
 for every change. Combine skills when the work crosses their boundaries.
 
-Always apply [orchestrate](.agents/skills/orchestrate/SKILL.md) first for product
-code changes, including small fixes and approved plans, and for reviews, checks
-or QA of this checkout. The lead investigates and delegates implementation to
-child workers. The skill defines the child and worktree exceptions.
-
 | Task                                                                          | Skill                                                                    |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Visual language, layout, note/editor appearance, product copy                 | [quiet-workspace-design](.agents/skills/quiet-workspace-design/SKILL.md) |
@@ -22,7 +17,6 @@ child workers. The skill defines the child and worktree exceptions.
 | Browser regressions, test fixtures, and visual verification                   | [ui-testing](.agents/skills/ui-testing/SKILL.md)                         |
 | Bun build plugins, embedded assets, dependencies, standalone packaging        | [bun-packaging](.agents/skills/bun-packaging/SKILL.md)                   |
 | lcr workflows, architecture, live updates, draft recovery, review persistence | [lcr-development](.agents/skills/lcr-development/SKILL.md)               |
-| Product changes and reviews, checks or QA of the current checkout             | [orchestrate](.agents/skills/orchestrate/SKILL.md)                       |
 | In-depth review of a change or branch                                         | [deep-review](.agents/skills/deep-review/SKILL.md)                       |
 
 Keep reusable design decisions in the design skill. Keep lcr-specific behavioral
