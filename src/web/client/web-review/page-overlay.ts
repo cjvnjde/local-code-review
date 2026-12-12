@@ -2533,11 +2533,14 @@ export function installPageReview(config: PageReviewConfig) {
         "aria-label",
         draft ? label : "UI note " + text + ": " + label.slice(0, 120),
       );
-      b.style.left = Math.max(0, r.x) + "px";
-      b.style.top = Math.max(0, r.y) + "px";
-      if (centered) b.style.transform = "translate(-50%, -50%)";
       b.onclick = open;
       container.append(b);
+      // A point pin sits on its point. Any other straddles its capture's corner, as a badge does,
+      // so it does not hide the start of the label it marks or take clicks meant for it.
+      const half = b.offsetWidth / 2;
+      b.style.left = Math.max(centered ? 0 : half, r.x) + "px";
+      b.style.top = Math.max(centered ? 0 : half, r.y) + "px";
+      b.style.transform = "translate(-50%, -50%)";
     };
     const reopen = () => {
       if (dock.hidden) return;
