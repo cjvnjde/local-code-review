@@ -101,6 +101,14 @@ Tokens are attached only when the source still matches every displayed row on th
 side; context expansion follows the same path. Highlighting travels with the diff
 response, preserving the existing deferred-refresh and reading-anchor behavior.
 
+`src/server/diff-snapshot.ts` keeps one diff per change notice. The watchers retire
+it, the watcher's own check computes the next one, and page fetches, media requests,
+editor launches, and parser-setup scans all read that snapshot; highlighting runs once
+per snapshot and is tied to it by identity, not by hash. A finished snapshot also
+expires after two seconds, bounding staleness for changes no watcher sees, such as a
+fetched base ref or tracked files under an ignored build directory. Note statuses are
+reparsed only for review files whose size, mtime, or ctime changed.
+
 Review-round snapshots and their independent verification records live beside the
 review output, not in agent task state. Snapshot limits and incomplete evidence are
 visible to the reviewer; an incomplete comparison cannot be verified.

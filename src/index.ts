@@ -47,9 +47,10 @@ import {
 import { createSession } from "./review/session.ts";
 import { startServer } from "./server/http.ts";
 import { createDiffSyntax } from "./server/diff-syntax.ts";
+import { createDiffSnapshot } from "./server/diff-snapshot.ts";
 import { createTreeSitter, MAX_SYNTAX_BYTES } from "./server/tree-sitter.ts";
 import { createTreeSitterSetup } from "./server/tree-sitter-setup.ts";
-import { collectStatuses } from "./review/status.ts";
+import { createStatusCollector } from "./review/status.ts";
 import { hydrateContextDoc } from "./review/web-context.ts";
 import { parseReview } from "./review/thread.ts";
 import { RELEASE_VERSION, VERSION } from "./version.ts";
@@ -123,6 +124,11 @@ async function main() {
       ),
     backend,
   );
+  // One diff per change notice, shared by the watcher, every page, media requests, and parser setup.
+  const snapshot = createDiffSnapshot({
+    read: () => getDiff(diffSource),
+    highlight: (files) => syntax.files(files),
+  });
   const session = createSession(repoRoot, options.outDir, range, {
     range,
     branch,
@@ -146,9 +152,10 @@ async function main() {
   const hub = createHub();
   const treeSitter = createTreeSitterSetup({
     enabled: options.treeSitter,
-    getFiles: () => getDiff(diffSource),
+    getFiles: () => snapshot.files(),
     onRefresh: () => {
       backend.reset();
+      snapshot.resetHighlight();
       hub.emit({ type: "diff" });
       hub.emit({ type: "parsers" });
     },
@@ -239,7 +246,8 @@ async function main() {
       getThemes: () => loadThemes(configFile),
       treeSitter,
       saveTheme: (draft) => saveTheme(draft, configFile),
-      getDiff: async () => syntax.files(await getDiff(diffSource)),
+      getDiff: () => snapshot.highlighted(),
+      diffFile: (file) => snapshot.file(file),
       getContext: async (file, start, end) =>
         syntax.context(
           file,
@@ -252,7 +260,7 @@ async function main() {
         saveAttachment(repoRoot, options.outDir, bytes, type, filename),
       readAttachment: (name) => readAttachment(repoRoot, options.outDir, name),
       openFile: (file, editor) => openInEditor(repoRoot, file, editor),
-      getStatuses: () => collectStatuses(repoRoot, options.outDir),
+      getStatuses: createStatusCollector(repoRoot, options.outDir),
       listReviews: () => listReviews(repoRoot, options.outDir),
       deleteReviews: () => deleteReviews(repoRoot, options.outDir),
       describeReviews: () => describeReviews(repoRoot, options.outDir),
@@ -319,6 +327,8 @@ async function main() {
   let checking = false;
   let recheck = false;
   async function checkDiff(): Promise<void> {
+    // Every notice retires the shared snapshot, even when no page is listening to be told.
+    snapshot.invalidate();
     // An edit that lands while git is running would otherwise be the one nobody hears about.
     if (checking) {
       recheck = true;
@@ -332,7 +342,7 @@ async function main() {
     }
     checking = true;
     try {
-      const files = await getDiff(diffSource);
+      const files = await snapshot.files();
       const next = fingerprint(
         files.map((file) => `${file.path}:${file.hash}`).join("\n"),
       );

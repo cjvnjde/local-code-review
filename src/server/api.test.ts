@@ -144,6 +144,9 @@ async function startTestServer(overrides: Partial<ServerOptions> = {}) {
     reviewId: "",
     context: 3,
     getDiff: async () => [diffFile()],
+    // Resolved through the options in use, so a test that replaces getDiff also moves this lookup.
+    diffFile: async (wanted) =>
+      (await options.getDiff()).find((file) => file.path === wanted),
     getContext: async () => [{ t: "ctx", o: 2, n: 2, text: "context" }],
     readBlob: async () => new TextEncoder().encode("picture"),
     saveAttachment: async () => "image-hash.png",

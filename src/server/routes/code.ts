@@ -96,10 +96,7 @@ export function codeRoutes(deps: RouteDeps): Route[] {
           );
           const path = payload.path;
           const editor = payload.editor?.trim() ?? "";
-          const file = (await options.getDiff()).find(
-            (entry) => entry.path === path,
-          );
-          if (!file)
+          if (!(await options.diffFile(path)))
             return Response.json(
               { error: "That file is not in this diff." },
               { status: 404 },
@@ -136,7 +133,7 @@ async function blob(
 ): Promise<Response> {
   const wanted = url.searchParams.get("path") ?? "";
   const side = url.searchParams.get("side") === "old" ? "old" : "new";
-  const file = (await options.getDiff()).find((entry) => entry.path === wanted);
+  const file = await options.diffFile(wanted);
   if (!file)
     return Response.json(
       { error: "That file is not in this diff." },

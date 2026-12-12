@@ -1,10 +1,22 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  rm,
+  stat,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderMarkdown } from "./render.ts";
 import { noteFromComment } from "./thread.ts";
-import { collectStatuses, parseStatuses } from "./status.ts";
+import {
+  collectStatuses,
+  createStatusCollector,
+  parseStatuses,
+} from "./status.ts";
 import type { ReviewComment } from "../shared/review-types.ts";
 import { mintNoteId, noteKey } from "../shared/note-id.ts";
 
@@ -322,6 +334,45 @@ describe("collectStatuses", () => {
     expect(
       await collectStatuses(path.join(tmpdir(), "lcr-missing-dir"), "nope"),
     ).toEqual([]);
+  });
+});
+
+describe("createStatusCollector", () => {
+  const verdict = (status: string) =>
+    review("### a.ts:1 <!-- lcr:a.ts|n1|n1 -->", "", `Status: ${status}`, "");
+
+  test("follows rewrites and removals while reusing unchanged files", async () => {
+    const dir = await workspace();
+    const older = path.join(dir, "review-2026-01-01T00-00-00.md");
+    const newer = path.join(dir, "review-2026-02-01T00-00-00.md");
+    await writeFile(older, verdict("skipped — not yet"), "utf8");
+    await writeFile(newer, verdict("applied — done"), "utf8");
+    // A whole-second stamp survives being set again exactly, unlike a nanosecond one.
+    const pinned = new Date(1_700_000_000_000);
+    await utimes(newer, pinned, pinned);
+    const collect = createStatusCollector(dir, ".");
+    const summary = async () =>
+      (await collect()).map((entry) => [entry.source, entry.status]);
+    expect(await summary()).toEqual([
+      ["review-2026-01-01T00-00-00.md", "skipped"],
+      ["review-2026-02-01T00-00-00.md", "applied"],
+    ]);
+
+    // Same length and the original modification time: still seen, through ctime.
+    const before = await stat(newer);
+    await writeFile(newer, verdict("skipped — done"), "utf8");
+    await utimes(newer, pinned, pinned);
+    const after = await stat(newer);
+    expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
+    expect((await summary())[1]).toEqual([
+      "review-2026-02-01T00-00-00.md",
+      "skipped",
+    ]);
+
+    await unlink(older);
+    expect(await summary()).toEqual([
+      ["review-2026-02-01T00-00-00.md", "skipped"],
+    ]);
   });
 });
 

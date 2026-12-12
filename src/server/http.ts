@@ -61,7 +61,10 @@ export interface ServerOptions {
   reviewId: string;
   /** `-U` value the diff was produced with; the page needs it to spot a trailing hidden region. */
   context: number;
+  /** The current diff with syntax tokens, as the page shows it. */
   getDiff: () => Promise<DiffFile[]>;
+  /** One file of the current diff without highlighting, for routes that serve only listed paths. */
+  diffFile: (path: string) => Promise<DiffFile | undefined>;
   getContext: (path: string, start: number, end: number) => Promise<DiffRow[]>;
   /** One side of one file as bytes, for media content a binary diff prints no lines of. */
   readBlob: (side: "old" | "new", path: string) => Promise<Uint8Array | null>;

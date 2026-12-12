@@ -159,6 +159,10 @@ export async function startWebPlayground(
       hub,
       web,
       getDiff: showcase ? async () => showcaseDiff() : () => getDiff(source),
+      diffFile: async (file) =>
+        (showcase ? showcaseDiff() : await getDiff(source)).find(
+          (entry) => entry.path === file,
+        ),
       getContext: showcase
         ? async (file, start, end) => showcaseContext(file, start, end)
         : (file, start, end) => getFileContext(source, file, start, end),
