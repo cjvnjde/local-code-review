@@ -283,6 +283,7 @@ export function ReviewLayout({
       {showFiles && (
         <ResizableHandle
           id="files-resize"
+          overlaps="next"
           aria-label="Resize file sidebar"
           disableDoubleClick
           title="Drag or use arrow keys to resize; double-click to reset"
@@ -306,6 +307,7 @@ export function ReviewLayout({
       {showNotes && (
         <ResizableHandle
           id="notes-resize"
+          overlaps="previous"
           aria-label="Resize conversation pane"
           disableDoubleClick
           title="Drag or use arrow keys to resize; double-click to reset"
