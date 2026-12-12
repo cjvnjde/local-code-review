@@ -10,6 +10,7 @@ import { useStored } from "../app/preferences.ts";
 import {
   Composer,
   DraftReviewNotice,
+  draftBody,
   draftChanged,
   initializeDraft,
   type Draft,
@@ -255,6 +256,7 @@ export function EmbeddedReview({
   useEffect(() => {
     tell("dirty", {
       dirty: !!draft && draftChanged(draft),
+      written: !!draft && draftBody(draft) !== (draft.original || ""),
       saving: busy || capturing,
       editOriginal: draft?.kind === "note" && !!noteId,
     });

@@ -85,6 +85,8 @@ export function installPageReview(config: PageReviewConfig) {
   let frame: HTMLIFrameElement | null = null,
     activeToken = "",
     frameDirty = false,
+    // The note's text differs from what was saved: closing it then asks before discarding.
+    frameWritten = false,
     panelGeneration = 0;
   let frameKind: "draft" | "note" | "" = "",
     pendingWeb: any = undefined,
@@ -358,7 +360,14 @@ export function installPageReview(config: PageReviewConfig) {
         innerHeight - (innerWidth <= 600 ? 80 : 24),
       ),
     );
-    const expandedHeight = Math.max(frameHeight + headHeight, placementHeight);
+    // Prompts and errors share the content column with the frame; the frame's height leaves them out.
+    let besideFrame = 0;
+    for (const child of content.children)
+      if (child !== frame) besideFrame += (child as HTMLElement).offsetHeight;
+    const expandedHeight = Math.max(
+      frameHeight + headHeight + besideFrame,
+      placementHeight,
+    );
     dockPosition.x = Math.max(
       12,
       Math.min(innerWidth - width - 12, dockPosition.x),
@@ -547,6 +556,7 @@ export function installPageReview(config: PageReviewConfig) {
   }
   function close(discard = false) {
     if (!discard && frameDirty) {
+      if (minimized) minimize(false);
       if (!content.querySelector("[data-discard-prompt]")) {
         const prompt = document.createElement("div");
         prompt.className = "error";
@@ -555,12 +565,17 @@ export function installPageReview(config: PageReviewConfig) {
         label.textContent = "Discard the open note changes? ";
         const keep = document.createElement("button");
         keep.textContent = "Keep editing";
-        keep.onclick = () => prompt.remove();
+        keep.onclick = () => {
+          prompt.remove();
+          positionDock();
+        };
         const discardButton = document.createElement("button");
         discardButton.textContent = "Discard note";
         discardButton.onclick = () => close(true);
         prompt.append(label, keep, discardButton);
         content.prepend(prompt);
+        positionDock();
+        keep.focus();
       }
       return false;
     }
@@ -589,6 +604,7 @@ export function installPageReview(config: PageReviewConfig) {
     draftWeb = null;
     capturingSelection = null;
     frameDirty = false;
+    frameWritten = false;
     frameSaving = false;
     frameEditingOriginal = false;
     replyDraftId = "";
@@ -1032,6 +1048,10 @@ export function installPageReview(config: PageReviewConfig) {
     const b = el.getBoundingClientRect();
     const size = (value: number) => String(Math.round(value * 100) / 100);
     return `${el.localName} · ${size(b.width)} × ${size(b.height)} CSS px · rendered`;
+  }
+  function clearInspection() {
+    hovering = null;
+    outline.style.display = "none";
   }
   function paintInspection(el: Element) {
     paint(rect(el), inspectLabel(el));
@@ -1916,6 +1936,7 @@ export function installPageReview(config: PageReviewConfig) {
         : "/");
     pendingWeb = undefined;
     frameDirty = false;
+    frameWritten = false;
     frameSaving = false;
     frameEditingOriginal = false;
     replyDraftId = "";
@@ -2235,6 +2256,7 @@ export function installPageReview(config: PageReviewConfig) {
       positionDock();
     } else if (message.action === "dirty") {
       if (typeof message.dirty === "boolean") frameDirty = message.dirty;
+      if (typeof message.written === "boolean") frameWritten = message.written;
       if (typeof message.saving === "boolean") frameSaving = message.saving;
       if (typeof message.editOriginal === "boolean")
         frameEditingOriginal = message.editOriginal;
@@ -2293,6 +2315,7 @@ export function installPageReview(config: PageReviewConfig) {
       updateHeader();
     } else if (message.action === "close") {
       frameDirty = false;
+      frameWritten = false;
       close();
       void refresh().catch(() => {});
     } else if (
@@ -2710,8 +2733,9 @@ export function installPageReview(config: PageReviewConfig) {
         ).catch(error);
       };
     });
+  // A capture alone goes without asking, as Escape does in the editor; written text asks first.
   $("[data-close]").onclick = () => {
-    close(true);
+    close(!frameWritten);
   };
   $("[data-minimize]").onclick = () => {
     if (addingCapture) {
@@ -2963,7 +2987,12 @@ export function installPageReview(config: PageReviewConfig) {
         return;
       }
       if (mode === "browse" || busy) return;
-      if (ours(e)) return;
+      if (ours(e)) {
+        // lcr's own controls are not page content: outlining the element last passed would
+        // suggest the launcher or note window captures it.
+        if (!start) clearInspection();
+        return;
+      }
       if (start) {
         if (
           mode !== "point" &&
@@ -3088,6 +3117,10 @@ export function installPageReview(config: PageReviewConfig) {
     },
     true,
   );
+  // Leaving the window drops the hover outline; a drag in progress keeps its area.
+  listen(document, "pointerout", (e) => {
+    if (!e.relatedTarget && !start) clearInspection();
+  });
   listen(window, "blur", () => {
     temporaryBrowse = false;
     updateLauncher();

@@ -656,6 +656,16 @@ browserTest(
       expect(await js(`${root}.querySelector('.label').textContent`)).toContain(
         `${bounds.width} × ${bounds.height} CSS px`,
       );
+      // lcr's own controls are not page content: the outline leaves with the pointer.
+      await mouse(
+        "mouseMoved",
+        await js(
+          `(()=>{const b=${root}.querySelector('[data-launcher]').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`,
+        ),
+      );
+      expect(await js(`${root}.querySelector('.outline').style.display`)).toBe(
+        "none",
+      );
       await click(elementAt);
       await until("requests.filter(r=>r.action==='capture').length===2");
       const element = (await captures()).at(-1);
@@ -722,7 +732,14 @@ browserTest(
           `document.querySelector(${JSON.stringify(other.selector)})===document.querySelector('#other')`,
         ),
       ).toBe(true);
+      // Written text asks before the close button discards it; captures alone do not.
+      await message("dirty", { dirty: true, written: true });
       await control("[data-close]");
+      expect(await js(`!!${root}.querySelector('[data-discard-prompt]')`)).toBe(
+        true,
+      );
+      expect(await js(`!!${root}.querySelector('.draft-pin')`)).toBe(true);
+      await control("[data-discard-prompt] button:last-child");
       expect(await js(`${root}.querySelector('.draft-pin')`)).toBeNull();
       await mode("browse");
       await click(at);

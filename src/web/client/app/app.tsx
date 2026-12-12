@@ -1324,7 +1324,8 @@ function Workspace({
                             );
                             const inDiff =
                               note.scope === "global" || !!noteFile;
-                            const label = noteKey(note);
+                            // As its card heads it: a web note is about a page, not the review.
+                            const label = note.web ? "Web note" : noteKey(note);
                             return (
                               <div
                                 key={note.id}

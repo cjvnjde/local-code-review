@@ -23,6 +23,8 @@ follows the same palette without recoloring the page or captured image. See
 [themes and custom colors](usage.md#themes-and-custom-colors).
 
 The note window can be moved, resized from any side or its corner, or minimized.
+Its close icon discards a note that holds only captures, as Escape does; once you
+have written text it asks first, restoring a minimized window to do so.
 The input and save controls stay at the bottom when the window is taller than its
 content. Resizing preserves the draft and does not capture the page underneath;
 the corner grip stays clear of the save button.
