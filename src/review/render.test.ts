@@ -16,6 +16,33 @@ const overall = (id: string, body: string): ReviewComment => ({
 });
 
 describe("renderMarkdown", () => {
+  test("names its layout version, and reads files from before that line as format 1", () => {
+    const markdown = write([overall("|@|@|#g1", "Keep it small.")]);
+    expect(markdown.split("\n").slice(0, 4)).toEqual([
+      "# Review notes",
+      "",
+      "<!-- lcr:format 1 -->",
+      "Diff under review: `HEAD`",
+    ]);
+    expect(parseReview(markdown).format).toBe(1);
+
+    const legacy = markdown.replace("<!-- lcr:format 1 -->\n", "");
+    const doc = parseReview(legacy);
+    expect(doc.format).toBeUndefined();
+    expect(renderMarkdown(doc)).toBe(markdown);
+  });
+
+  test("reads a file from a newer layout but refuses to rewrite it", () => {
+    const newer = write([overall("|@|@|#g1", "Keep it small.")]).replace(
+      "lcr:format 1",
+      "lcr:format 2",
+    );
+    const doc = parseReview(newer);
+    expect(doc).toMatchObject({ format: 2, range: "HEAD" });
+    expect(doc.notes[0]!.body).toBe("Keep it small.");
+    expect(() => renderMarkdown(doc)).toThrow("newer lcr");
+  });
+
   test("multiline excerpts preserve exact whitespace and embedded Markdown fences", () => {
     const snippet = "  first\n```\nStatus: resolved\nlast ";
     const comment = {

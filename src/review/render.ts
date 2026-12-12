@@ -1,10 +1,19 @@
-import { type ReviewDoc, type ReviewNote, renderNote } from "./thread.ts";
+import {
+  REVIEW_FORMAT,
+  ReviewFormatError,
+  type ReviewDoc,
+  type ReviewNote,
+  renderNote,
+} from "./thread.ts";
 
 /**
  * Writes the review file. It is one running conversation, not a report: the notes carry whatever the
  * agent has already replied and recorded, and the footer tells it how to keep answering in place.
  */
 export function renderMarkdown(doc: ReviewDoc): string {
+  // A newer layout may hold what this lcr cannot read back, and rewriting it would drop that.
+  if (doc.format && doc.format > REVIEW_FORMAT)
+    throw new ReviewFormatError(doc.format);
   const byFile = new Map<string, ReviewNote[]>();
   const global: ReviewNote[] = [];
   for (const note of doc.notes) {
@@ -19,6 +28,7 @@ export function renderMarkdown(doc: ReviewDoc): string {
   const output: string[] = [
     "# Review notes",
     "",
+    `<!-- lcr:format ${REVIEW_FORMAT} -->`,
     `Diff under review: \`${doc.range}\``,
   ];
   // A named review says its name first: that name, not the diff, is what a restart matches it by.

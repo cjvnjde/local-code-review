@@ -207,6 +207,27 @@ describe("createSession", () => {
     ]);
   });
 
+  test("a review from a newer lcr is left exactly as it was", async () => {
+    const dir = await workspace();
+    const session = createSession(dir, ".", "HEAD");
+    await session.adoptNewest();
+    const { file } = await session.save({ comments: [note("a|n12|n12|#1")] });
+    const name = path.basename(file);
+    const newer = (await readFile(path.join(dir, name), "utf8")).replace(
+      "lcr:format 1",
+      "lcr:format 2",
+    );
+    await writeFile(path.join(dir, name), newer, "utf8");
+
+    await expect(
+      session.save({ comments: [note("a|n12|n12|#1"), note("b|n3|n3|#2")] }),
+    ).rejects.toThrow("newer lcr");
+    await expect(session.answer(name, "a|n12|n12|#1", "Done.")).rejects.toThrow(
+      "newer lcr",
+    );
+    expect(await readFile(path.join(dir, name), "utf8")).toBe(newer);
+  });
+
   test("a note the page no longer sends stays in the file", async () => {
     const dir = await workspace();
     const session = createSession(dir, ".", "HEAD");

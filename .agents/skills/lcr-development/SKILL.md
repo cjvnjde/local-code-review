@@ -69,7 +69,8 @@ note/editor shell. Keep manual review usable without an agent connection.
   independent lcr sessions. Don't overwrite with an earlier UI snapshot.
 - Retain note identities, agent replies, statuses, captured code, and evidence
   references across edits and restarts. Keep reviewer resolution distinct from
-  agent outcomes. Inspect parser/render round trips when extending stored data.
+  agent outcomes. Inspect parser/render round trips when extending stored data,
+  and raise `REVIEW_FORMAT` when an older lcr would lose the new data on rewrite.
 - Carry the URI-encoded originating `review.file` in `X-Lcr-Review` for review
   mutations, including the empty value before the first save. A stale destination
   returns 409; keep the draft and offer its existing recovery path. Don't retry

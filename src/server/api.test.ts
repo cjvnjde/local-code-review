@@ -2378,6 +2378,34 @@ test("every route refuses a rebound host or a foreign origin before reading or w
 });
 
 describe("review conversation APIs", () => {
+  test("a review from a newer lcr answers a save with a conflict and stays as written", async () => {
+    const started = await startTestServer();
+    const session = started.options.session;
+    const comment: ReviewComment = {
+      id: "|@|@|#newer",
+      scope: "global",
+      file: "",
+      start: 0,
+      end: 0,
+      body: "Keep it small.",
+    };
+    await session.save({ comments: [comment] });
+    const file = path.join(started.options.repoRoot, session.shownFile);
+    const newer = (await readFile(file, "utf8")).replace(
+      "lcr:format 1",
+      "lcr:format 2",
+    );
+    await writeFile(file, newer, "utf8");
+    const response = await request(started, "/api/submit", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: started.base },
+      body: JSON.stringify({ comments: [{ ...comment, body: "Changed." }] }),
+    });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain("newer lcr");
+    expect(await readFile(file, "utf8")).toBe(newer);
+  });
+
   test("stale clients cannot mutate notes, replies, or capture evidence in another selected review", async () => {
     const started = await startTestServer();
     const session = started.options.session;

@@ -165,6 +165,10 @@ Review mutations carry the URI-encoded originating `review.file` in the
 `X-Lcr-Review` header (empty before the first save). Stale destinations return 409;
 clients retain their draft and offer to reopen its original review. Independent
 lcr sessions share `.review/.lcr.lock`; `.lcr-<UUID>.tmp` files stage atomic writes.
+Each review file names its layout in a `<!-- lcr:format N -->` line under its title;
+files without one are format 1. Raise `REVIEW_FORMAT` in `src/review/thread.ts` when
+an older lcr would lose something by rewriting a newer file. lcr still reads a file
+from a newer format but refuses to rewrite it.
 These internal paths are excluded before review-event debouncing. External editors
 that do not participate in the lock protocol must not write concurrently with lcr.
 

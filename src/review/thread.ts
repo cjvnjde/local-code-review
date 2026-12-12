@@ -72,7 +72,28 @@ export interface ReviewDoc {
   branch?: string;
   /** Commit the reviewed range was measured against when the review was opened. */
   base?: string;
+  /**
+   * Layout version the file was written in, from its `<!-- lcr:format N -->` line. Absent in files
+   * older than that line, which are format 1.
+   */
+  format?: number;
   notes: ReviewNote[];
+}
+
+/**
+ * Layout version of the review files this lcr writes. Raise it when an older lcr would drop or garble
+ * something if it rewrote a newer file: that lcr still reads such a file, but refuses to rewrite it.
+ */
+export const REVIEW_FORMAT = 1;
+
+/** Refuses to rewrite a review file from a newer layout, whose content this lcr may not keep. */
+export class ReviewFormatError extends Error {
+  constructor(format: number) {
+    super(
+      `This review was written by a newer lcr (format ${format}). Update lcr to change it.`,
+    );
+    this.name = "ReviewFormatError";
+  }
 }
 
 /**
@@ -92,6 +113,7 @@ const RANGE = /^Diff under review:\s*`(.*)`\s*$/;
 const REVIEW_ID = /^Review id:\s*`(.*)`\s*$/;
 const BRANCH = /^Branch:\s*`(.*)`\s*$/;
 const BASE = /^Base:\s*`(.*)`\s*$/;
+const FORMAT = /^<!--\s*lcr:format\s+(\d+)\s*-->\s*$/;
 const MARKER = /<!--\s*lcr:(.+?)\s*-->/;
 /** Provenance line of a note continued from an earlier review: `<file>#<id>` of the original. */
 const FROM = /^<!--\s*lcr:from\s+(.+?)\s*-->\s*$/;
@@ -281,6 +303,7 @@ interface Preamble {
   id: string;
   branch: string;
   base: string;
+  format: number;
 }
 
 /** Splits the document into its preamble, the overall note, and one block of lines per note. */
@@ -290,7 +313,7 @@ function split(
   const fences = new Fences();
   const sections: RawSection[] = [];
   const general: string[] = [];
-  const head: Preamble = { range: "", id: "", branch: "", base: "" };
+  const head: Preamble = { range: "", id: "", branch: "", base: "", format: 0 };
   let current: RawSection | null = null;
   let inGeneral = false;
   // Replies can start with a speaker line or directly after the verdict in a hand-edited review.
@@ -364,6 +387,8 @@ function split(
       if (branch) head.branch = branch[1] as string;
       const base = BASE.exec(line);
       if (base) head.base = base[1] as string;
+      const format = FORMAT.exec(line);
+      if (format) head.format = Number(format[1]);
     }
     if (current) current.lines.push(line);
     else if (inGeneral) general.push(line);
@@ -374,7 +399,8 @@ function split(
 
 /** Reads a whole review file back into the notes and threads it holds. */
 export function parseReview(markdown: string): ReviewDoc {
-  const { range, id, branch, base, general, sections } = split(markdown);
+  const { range, id, branch, base, format, general, sections } =
+    split(markdown);
   const notes = sections
     .map(readSection)
     .filter((note): note is ReviewNote => !!note);
@@ -387,6 +413,7 @@ export function parseReview(markdown: string): ReviewDoc {
   if (id) doc.id = id;
   if (branch) doc.branch = branch;
   if (base) doc.base = base;
+  if (format) doc.format = format;
   return doc;
 }
 

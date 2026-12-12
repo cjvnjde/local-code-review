@@ -216,7 +216,7 @@ describe("parseReview", () => {
       at: "now",
       body: "Changed both calls.\n\nVerified the rename.",
     });
-    const doc = { range: "HEAD", notes: [note] };
+    const doc = { range: "HEAD", format: 1, notes: [note] };
     const reopened = parseReview(renderMarkdown(doc).replaceAll("\n", "\r\n"));
     expect(reopened).toEqual(doc);
     expect(parseReview(renderMarkdown(reopened))).toEqual(doc);

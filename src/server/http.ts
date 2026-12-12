@@ -3,7 +3,7 @@ import page from "../web/shell.html";
 import type { Hub } from "./events.ts";
 import type { GhostGroup, ReviewInfo } from "../review/history.ts";
 import { ReviewChangedError, type ReviewSession } from "../review/session.ts";
-import type { ReviewNote } from "../review/thread.ts";
+import { ReviewFormatError, type ReviewNote } from "../review/thread.ts";
 import type {
   DiffFile,
   DiffRow,
@@ -254,7 +254,7 @@ function serve(options: ServerOptions, port: number) {
 
 /** Domain errors carry their status; anything else is logged and reported as a server failure. */
 function errorResponse(error: unknown): Response {
-  if (error instanceof ReviewChangedError)
+  if (error instanceof ReviewChangedError || error instanceof ReviewFormatError)
     return Response.json({ error: error.message }, { status: 409 });
   if (error instanceof RequestInputError || error instanceof ReviewRoundError)
     return Response.json({ error: error.message }, { status: error.status });
