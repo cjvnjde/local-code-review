@@ -75,7 +75,9 @@ transparency compared over white. Existing wipe and side-by-side views remain.
 
 ## Pre-capture privacy
 
-Use the overlay's privacy controls to mark rectangular regions before capturing.
+Choose **Redact** in the capture chooser to mark rectangular regions before
+capturing. The panel listing them sits beside the lcr button, so the chooser stays
+reachable while regions are active.
 lcr replaces those pixels in memory before it saves the screenshot or its crop.
 The masks are permanent in both saved images.
 

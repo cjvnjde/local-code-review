@@ -229,7 +229,9 @@ export function installPageReview(config: PageReviewConfig) {
   const redactButton = document.createElement("button");
   redactButton.dataset.mode = "redact";
   redactButton.setAttribute("aria-pressed", "false");
-  redactButton.textContent = "Redact · draw privacy regions";
+  const redactHint = document.createElement("small");
+  redactHint.textContent = "Hide private content";
+  redactButton.append("Redact ", redactHint);
   redactButton.title = "Permanently mask pixels before capture.";
   root
     .querySelector(".bar")!
@@ -238,8 +240,9 @@ export function installPageReview(config: PageReviewConfig) {
   privacyLayer.className = "privacy-regions";
   const privacyControls = document.createElement("section");
   privacyControls.setAttribute("aria-label", "Pre-capture privacy");
+  privacyControls.hidden = true;
   privacyControls.style.cssText =
-    "position:fixed;bottom:16px;left:16px;max-width:360px;padding:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--accent);border-radius:8px;pointer-events:auto";
+    "position:fixed;max-width:360px;padding:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--accent);border-radius:8px;pointer-events:auto";
   root.append(privacyLayer, privacyControls);
   function renderPrivacy() {
     privacyLayer.replaceChildren();
@@ -247,8 +250,9 @@ export function installPageReview(config: PageReviewConfig) {
     privacyControls.hidden = mode !== "redact" && !redactions.length;
     redactButton.disabled = busy;
     const description = document.createElement("p");
+    description.style.margin = "0 0 8px";
     description.textContent =
-      "Drag rectangles in Redact mode, then choose Area or Element to capture. Black pixels are permanently removed before saving. DOM/text/style/diagnostic and full-page context are omitted. Earlier evidence is unchanged.";
+      "Drag over private content. Later captures black it out and leave out page details.";
     privacyControls.append(description);
     redactions.forEach((region, index) => {
       const mask = document.createElement("div");
@@ -270,8 +274,8 @@ export function installPageReview(config: PageReviewConfig) {
       done.onclick = () => setMode("area");
       privacyControls.append(done);
     }
+    positionLauncher();
   }
-  renderPrivacy();
   const $ = (s: string) => root.querySelector(s) as HTMLElement;
   const dock = $(".dock"),
     content = $(".content"),
@@ -334,6 +338,22 @@ export function installPageReview(config: PageReviewConfig) {
           innerHeight - bar.offsetHeight - 12,
           above >= 12 ? above : y + height + 8,
         ),
+      ) + "px";
+    // Privacy regions stay listed while capturing, so their panel must not cover the controls.
+    if (privacyControls.hidden) return;
+    const barTop = expanded ? parseFloat(bar.style.top) : y;
+    const top = Math.min(y, barTop),
+      bottom = Math.max(y + height, expanded ? barTop + bar.offsetHeight : 0),
+      panelHeight = privacyControls.offsetHeight;
+    privacyControls.style.left =
+      Math.max(12, Math.min(innerWidth - privacyControls.offsetWidth - 12, x)) +
+      "px";
+    privacyControls.style.top =
+      Math.max(
+        12,
+        top - panelHeight - 8 >= 12
+          ? top - panelHeight - 8
+          : Math.min(innerHeight - panelHeight - 12, bottom + 8),
       ) + "px";
   }
   function positionDock() {

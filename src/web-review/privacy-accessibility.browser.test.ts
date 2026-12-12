@@ -243,6 +243,14 @@ test.skipIf(process.env.LCR_TEST_BROWSER !== "1")(
       expect(
         await js(`${shadow}.querySelector('.privacy-regions').children.length`),
       ).toBe(1);
+      // The region list stays up while capturing, so it must leave the lcr button reachable.
+      expect(
+        await js(`(()=>{
+          const button=${shadow}.querySelector('[data-launcher]');
+          const b=button.getBoundingClientRect();
+          return button.contains(${shadow}.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+        })()`),
+      ).toBe(true);
       await expect(web.saveAccessibilityFindings([finding.id])).rejects.toThrow(
         "Privacy regions changed",
       );
