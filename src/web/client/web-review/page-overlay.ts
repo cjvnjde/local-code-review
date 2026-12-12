@@ -1,15 +1,11 @@
 import type { Theme } from "../../../shared/themes.ts";
-import type { WebCapture } from "../../../shared/web-review.ts";
+import type {
+  PageReviewConfig,
+  WebCapture,
+} from "../../../shared/web-review.ts";
 
-/** Runs in the reviewed page. Keep this function self-contained: its compiled source is injected by CDP. */
-export function installPageReview(config: {
-  key: string;
-  binding: string;
-  origin: string;
-  reviewUrl: string;
-  ownerKey?: string;
-  theme?: Theme;
-}) {
+/** Runs in the reviewed page, from the bundle `src/web-review/page-script.ts` injects through CDP. */
+export function installPageReview(config: PageReviewConfig) {
   const win = globalThis as any;
   if (
     window !== window.top ||

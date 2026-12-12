@@ -15,7 +15,6 @@ import { attachReviewBrowser } from "../browser/existing-browser.ts";
 import { reviewBrowserProfile } from "../browser/profile.ts";
 import type { CliOptions } from "../shared/review-types.ts";
 import type { ReviewSession } from "../review/session.ts";
-import { installPageReview } from "../web/client/web-review/page-overlay.ts";
 import {
   dropWebSelection,
   localWebUrl,
@@ -54,6 +53,7 @@ import type {
   AccessibilityReport,
   AccessibilitySaveResult,
 } from "../shared/accessibility.ts";
+import { pageReviewScript } from "./page-script.ts";
 
 export interface WebReviewOptions {
   url: string;
@@ -1063,21 +1063,16 @@ export function createWebReview(options: WebReviewOptions) {
           contextSettings.aiContext && contextSettings.contextDiagnostics,
         );
         await send("Runtime.addBinding", { name: binding });
-        const source =
-          "(" +
-          installPageReview.toString() +
-          ")(" +
-          JSON.stringify({
-            key,
-            binding,
-            origin,
-            reviewUrl: options.reviewUrl(),
-            theme,
-            ...(options.overlayOwnerKey
-              ? { ownerKey: options.overlayOwnerKey }
-              : {}),
-          }) +
-          ")";
+        const source = pageReviewScript({
+          key,
+          binding,
+          origin,
+          reviewUrl: options.reviewUrl(),
+          theme,
+          ...(options.overlayOwnerKey
+            ? { ownerKey: options.overlayOwnerKey }
+            : {}),
+        });
         // Register before navigation: full reloads retain the toolbar; SPA navigation retains its DOM.
         scriptId = (
           await send("Page.addScriptToEvaluateOnNewDocument", { source })

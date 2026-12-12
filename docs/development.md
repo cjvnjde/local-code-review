@@ -145,7 +145,11 @@ coerce inputs, and domain, origin, token, and path checks remain separate.
 - `src/web/client/history/` keeps the existing append-only browser journal and its
   React viewer.
 - `src/web/client/web-review/` contains capture presentation, the embedded React
-  editor, and the self-contained page overlay injected through CDP.
+  editor, and the page overlay injected through CDP. `page-overlay-entry.ts` is
+  bundled on its own at build time by the Bun macro in
+  `src/web-review/overlay-bundle.ts`; `src/web-review/page-script.ts` wraps that
+  bundle with one review's configuration, so the overlay may import modules and
+  nothing depends on how the server bundle prints a function.
 - `src/web/shell.html` imports the complete frontend. `src/web/styles/index.css`
   defines Tailwind, semantic color tokens, and Markdown/syntax styling.
 - `src/shared/themes.ts` defines the editable color catalog and built-in palettes.

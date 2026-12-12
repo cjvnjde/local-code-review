@@ -7,6 +7,7 @@ import {
   launchReviewBrowser,
   type ReviewBrowser,
 } from "../../../browser/review-browser.ts";
+import { pageReviewScript } from "../../../web-review/page-script.ts";
 
 const browserTest = process.env.LCR_TEST_BROWSER === "1" ? test : test.skip;
 type Point = { x: number; y: number };
@@ -14,21 +15,23 @@ type Point = { x: number; y: number };
 browserTest(
   "the reviewed page accepts input until Annotate is selected, and captures keep live evidence and draft markers",
   async () => {
-    const bundle = await Bun.build({
-      entrypoints: [path.join(import.meta.dir, "page-overlay.ts")],
-      target: "browser",
-    });
-    if (!bundle.success) throw new AggregateError(bundle.logs);
-    const script = await bundle.outputs[0]!.text();
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch(req) {
         const url = new URL(req.url);
+        // The same script CDP injects, so the bundle and its wrapper are what is exercised.
         if (url.pathname === "/overlay.js")
-          return new Response(script, {
-            headers: { "content-type": "text/javascript" },
-          });
+          return new Response(
+            pageReviewScript({
+              key: "overlay",
+              binding: "bridge",
+              origin: url.origin,
+              reviewUrl: url.origin,
+            }),
+            // Classic scripts otherwise decode with the page's encoding; CDP passes a Unicode string.
+            { headers: { "content-type": "text/javascript; charset=utf-8" } },
+          );
         if (
           url.searchParams.has("ui-draft") ||
           url.searchParams.has("ui-note")
@@ -54,8 +57,7 @@ browserTest(
           `<!doctype html><style>
         body{margin:0;height:2000px;font:16px Arial}#parent{position:absolute;left:80px;top:100px;padding:24px;display:flex;gap:17px;align-items:center;background:rgb(240,240,240)}
         #target{box-sizing:content-box;width:120px;height:32px;padding:12px;margin:3px;border:2px solid rgb(10,20,30);border-radius:9px;font:600 18px/24px Arial;color:rgb(20,40,60);background:rgb(200,210,220);transform:scale(1.25)}
-      </style><button id="page-search">Find</button><dialog id="search-dialog"><input aria-label="Find"></dialog><section id="parent"><button id="target">Target</button><span id="other">Another element</span></section><script type="module">
-        import {installPageReview} from '/overlay.js';
+      </style><button id="page-search">Find</button><dialog id="search-dialog"><input aria-label="Find"></dialog><section id="parent"><button id="target">Target</button><span id="other">Another element</span></section><script>
         window.requests=[];window.clicks=0;document.querySelector('#target').onclick=()=>window.clicks++;
         const dialog=document.querySelector('#search-dialog');
         document.querySelector('#page-search').onclick=()=>dialog.showModal();
@@ -90,15 +92,15 @@ browserTest(
           else if(message.action==='capture' && window.holdCapture)window.releaseCapture=reply;
           else queueMicrotask(reply);
         };
-        // Exercise the same self-contained function boundary used by CDP injection.
-        const injected=(0,eval)('('+installPageReview.toString()+')');
         const schedule=window.setInterval;
         window.setInterval=(callback,...args)=>{
           window.pollReview=callback;
           return schedule.call(window,callback,...args);
         };
-        injected({key:'overlay',binding:'bridge',origin:location.origin,reviewUrl:location.origin});
-        window.setInterval=schedule;
+      </script><script src="/overlay.js"></script><script>
+        // A loading document defers installation to DOMContentLoaded, as on a CDP-injected page;
+        // this window listener runs after the overlay's document listener.
+        addEventListener('DOMContentLoaded',()=>{window.setInterval=schedule;},{once:true});
       </script>`,
           { headers: { "content-type": "text/html" } },
         );

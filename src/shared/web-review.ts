@@ -1,3 +1,4 @@
+import type { Theme } from "./themes.ts";
 import { webAnnotation, type WebAnnotation } from "./web-annotation.ts";
 import { contextLink, contextRef, type ContextRef } from "./context.ts";
 import {
@@ -7,6 +8,20 @@ import {
 } from "./redaction.ts";
 
 /** Evidence is immutable; another capture adds an observation rather than replacing the before. */
+/** What the server tells the overlay it injects into a reviewed page. */
+export interface PageReviewConfig {
+  /** Page global holding the overlay's controls for this review. */
+  key: string;
+  /** CDP binding the overlay calls to reach the review. */
+  binding: string;
+  /** The only origin the overlay installs on. */
+  origin: string;
+  reviewUrl: string;
+  /** Page global naming the review that owns the tab, when several may attach. */
+  ownerKey?: string;
+  theme?: Theme;
+}
+
 export interface WebCapture {
   url: string;
   title: string;
