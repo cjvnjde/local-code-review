@@ -112,6 +112,12 @@ rebinds its own name to 127.0.0.1 can neither read the diff nor queue agent work
 Settings, themes, parser setup, attachments, review tools, and AI context also require
 the stricter same-origin form, where URL, Host, and Origin name the same loopback host.
 
+API routes are declared by area in `src/server/routes/` and dispatched by
+`src/server/router.ts`. Each route lists its methods, which of them take JSON, whether
+it needs the strict same-origin form, and what to answer when its feature is absent;
+the router applies those checks, then the handler. Unlisted methods answer 405 with
+`Allow`. `src/server/http.ts` keeps startup, the route table, and error mapping.
+
 Every JSON mutation declares its byte cap. Settings/themes use 32 KiB; controls
 64 KiB; replies 4 MiB; annotations 16 MiB; notes/imports 32 MiB; submission batches
 64 MiB. Actual streamed bytes are counted even with a misleading Content-Length.

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ReviewRoundStore } from "../review/rounds.ts";
 import type { ServerOptions } from "./http.ts";
 import { sameOriginRequest } from "./access.ts";
+import { isJsonRequest } from "./router.ts";
 import { JSON_LIMITS } from "./request-schemas.ts";
 import {
   boundedArray,
@@ -83,13 +84,7 @@ export async function reviewToolsRoute(
       collection ? "GET, POST" : id && !action ? "GET" : "POST",
     );
   if (id && !action) return methodNotAllowed("GET");
-  if (
-    request.headers
-      .get("content-type")
-      ?.split(";", 1)[0]
-      ?.trim()
-      .toLowerCase() !== "application/json"
-  )
+  if (!isJsonRequest(request))
     return json({ error: "JSON body required." }, 415);
 
   if (accessibility || saveFindings) {
