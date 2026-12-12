@@ -28,7 +28,12 @@ import {
   uiSettingsPatchSchema,
   type UiSettings,
 } from "../shared/settings.ts";
-import { contextRequestAllowed, contextRoute } from "./context.ts";
+import { contextRoute } from "./context.ts";
+import {
+  foreignRequest,
+  loopbackRequest,
+  sameOriginRequest,
+} from "./access.ts";
 import {
   BUILTIN_THEMES,
   type Theme,
@@ -224,7 +229,9 @@ function serve(options: ServerOptions, port: number) {
     port,
     hostname: "127.0.0.1",
     routes: {
-      "/": async () => {
+      "/": async (request: Request) => {
+        if (!loopbackRequest(request, server.port!))
+          return foreignRequest(server.port!);
         // The bundle is only reachable as a route, so the built markup comes back over loopback.
         const bundled = await fetch(
           `http://127.0.0.1:${server.port}${PAGE_PATH}`,
@@ -239,6 +246,10 @@ function serve(options: ServerOptions, port: number) {
       [PAGE_PATH]: page,
     },
     async fetch(request) {
+      // Before any route: a request that names another host is a page rebinding its name to
+      // loopback, and one from another origin is a page this server did not serve.
+      if (!loopbackRequest(request, server.port!))
+        return foreignRequest(server.port!);
       try {
         const url = new URL(request.url);
         if (
@@ -264,7 +275,7 @@ function serve(options: ServerOptions, port: number) {
         if (url.pathname === "/api/events")
           return events(options, request, server);
         if (url.pathname === "/api/tree-sitter") {
-          if (!contextRequestAllowed(request, server.port!))
+          if (!sameOriginRequest(request, server.port!))
             return Response.json(
               { error: "Access parser setup from the review origin." },
               { status: 403 },
@@ -307,7 +318,7 @@ function serve(options: ServerOptions, port: number) {
           });
         }
         if (url.pathname === "/api/themes") {
-          if (!contextRequestAllowed(request, server.port!))
+          if (!sameOriginRequest(request, server.port!))
             return Response.json(
               { error: "Access themes from the review origin." },
               { status: 403 },
@@ -350,7 +361,7 @@ function serve(options: ServerOptions, port: number) {
           return Response.json(saved, { status: 201, headers });
         }
         if (url.pathname === "/api/settings") {
-          if (!contextRequestAllowed(request, server.port!))
+          if (!sameOriginRequest(request, server.port!))
             return Response.json(
               { error: "Access settings from the review origin." },
               { status: 403 },
@@ -421,18 +432,6 @@ function serve(options: ServerOptions, port: number) {
               { error: "JSON body required." },
               { status: 415 },
             );
-          const origin = request.headers.get("origin");
-          if (
-            origin &&
-            ![
-              `http://localhost:${server.port}`,
-              `http://127.0.0.1:${server.port}`,
-            ].includes(origin)
-          )
-            return Response.json(
-              { error: "Use queue controls from the review page." },
-              { status: 403 },
-            );
           const payload = await readJsonRequest(
             request,
             queueRequestSchema,
@@ -477,18 +476,6 @@ function serve(options: ServerOptions, port: number) {
             return Response.json(
               { error: "JSON body required." },
               { status: 415 },
-            );
-          const origin = request.headers.get("origin");
-          if (
-            origin &&
-            ![
-              `http://localhost:${server.port}`,
-              `http://127.0.0.1:${server.port}`,
-            ].includes(origin)
-          )
-            return Response.json(
-              { error: "Open this action from the review page." },
-              { status: 403 },
             );
           const payload = await readJsonRequest(
             request,
@@ -535,18 +522,6 @@ function serve(options: ServerOptions, port: number) {
             return Response.json(
               { error: "JSON body required." },
               { status: 415 },
-            );
-          const origin = request.headers.get("origin");
-          if (
-            origin &&
-            ![
-              `http://localhost:${server.port}`,
-              `http://127.0.0.1:${server.port}`,
-            ].includes(origin)
-          )
-            return Response.json(
-              { error: "Open this action from the review page." },
-              { status: 403 },
             );
           const payload = await readJsonRequest(
             request,
@@ -635,18 +610,6 @@ function serve(options: ServerOptions, port: number) {
               { error: "JSON body required." },
               { status: 415 },
             );
-          const origin = request.headers.get("origin");
-          if (
-            origin &&
-            ![
-              `http://localhost:${server.port}`,
-              `http://127.0.0.1:${server.port}`,
-            ].includes(origin)
-          )
-            return Response.json(
-              { error: "Open this action from the review page." },
-              { status: 403 },
-            );
           server.timeout(request, 0); // Browser startup and capture own their bounded timeouts.
           if (url.pathname === "/api/web/draft") {
             if (request.method !== "DELETE")
@@ -710,7 +673,7 @@ function serve(options: ServerOptions, port: number) {
         }
         if (url.pathname === "/api/blob") return blob(options, request, url);
         if (url.pathname === "/api/attach") {
-          if (!contextRequestAllowed(request, server.port!))
+          if (!sameOriginRequest(request, server.port!))
             return Response.json(
               { error: "Attach files from the review origin." },
               { status: 403 },

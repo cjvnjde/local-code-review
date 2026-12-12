@@ -2275,6 +2275,105 @@ test("simple text and empty-type uploads cannot be written by another browser or
   expect(writes).toBe(0);
 });
 
+test("every route refuses a rebound host or a foreign origin before reading or writing anything", async () => {
+  const calls: string[] = [];
+  const track =
+    <T>(name: string, value: T) =>
+    async () => {
+      calls.push(name);
+      return value;
+    };
+  const started = await startTestServer({
+    getDiff: track("getDiff", [diffFile()]),
+    getStatuses: track("getStatuses", []),
+    readBlob: track("readBlob", new Uint8Array([1])),
+    openFile: track("openFile", true),
+    deleteReviews: track("deleteReviews", []),
+    describeReviews: track("describeReviews", []),
+    getGhosts: track("getGhosts", []),
+    saveAttachment: track("saveAttachment", "x.png"),
+    readAttachment: track("readAttachment", null),
+  });
+  const port = started.server.port;
+  const routes: [string, string][] = [
+    ["GET", "/"],
+    ["GET", "/api/events"],
+    ["GET", "/api/diff"],
+    ["GET", "/api/review"],
+    ["PUT", "/api/review"],
+    ["DELETE", "/api/review"],
+    ["POST", "/api/note"],
+    ["DELETE", "/api/note?id=a"],
+    ["POST", "/api/reply"],
+    ["PUT", "/api/reply"],
+    ["DELETE", "/api/reply?id=a&at=b"],
+    ["POST", "/api/submit"],
+    ["GET", "/api/ghosts"],
+    ["POST", "/api/import"],
+    ["GET", "/api/reviews"],
+    ["DELETE", "/api/reviews"],
+    ["GET", "/api/context?path=src%2Fa.ts&start=1&end=2"],
+    ["GET", "/api/blob?path=src%2Fa.ts"],
+    ["POST", "/api/attach"],
+    ["GET", "/api/attachment?name=x.png"],
+    ["POST", "/api/open-file"],
+    ["GET", "/api/agent"],
+    ["GET", "/api/agent/queue"],
+    ["POST", "/api/agent/queue"],
+    ["GET", "/api/settings"],
+    ["PUT", "/api/settings"],
+    ["GET", "/api/themes"],
+    ["POST", "/api/themes"],
+    ["GET", "/api/tree-sitter"],
+    ["POST", "/api/tree-sitter"],
+    ["GET", "/api/web"],
+    ["POST", "/api/web"],
+    ["POST", "/api/web/capture"],
+    ["POST", "/api/web/focus"],
+    ["GET", "/api/web/draft?id=a"],
+    ["DELETE", "/api/web/draft"],
+    ["POST", "/api/web/review"],
+    ["POST", "/api/web/annotation"],
+    ["POST", "/api/web/selection"],
+    ["POST", "/api/web/accessibility"],
+    ["POST", "/api/web/accessibility/notes"],
+    ["GET", "/api/review-rounds"],
+    ["POST", "/api/review-rounds"],
+    ["GET", "/api/ai-context/a"],
+    ["POST", "/api/ai-context"],
+    ["GET", "/api/no-such-route"],
+  ];
+  const foreign: Record<string, string>[] = [
+    { host: `evil.example:${port}` },
+    { host: `localhost:${port}.evil.example` },
+    { origin: "http://evil.example" },
+    { origin: "null" },
+  ];
+  for (const [method, route] of routes)
+    for (const headers of foreign) {
+      const body = method === "GET" || method === "DELETE" ? undefined : "{}";
+      const response = await request(started, route, {
+        method,
+        headers: { ...headers, "content-type": "application/json" },
+        body,
+      });
+      expect([method, route, headers, response.status]).toEqual([
+        method,
+        route,
+        headers,
+        403,
+      ]);
+    }
+  expect(calls).toEqual([]);
+  expect(started.options.session.file).toBe("");
+
+  // Both loopback names of this port remain the review page's own origin.
+  for (const origin of [`http://localhost:${port}`, `http://127.0.0.1:${port}`])
+    expect(
+      (await request(started, "/api/diff", { headers: { origin } })).status,
+    ).toBe(200);
+});
+
 describe("review conversation APIs", () => {
   test("stale clients cannot mutate notes, replies, or capture evidence in another selected review", async () => {
     const started = await startTestServer();

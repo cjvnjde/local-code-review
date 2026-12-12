@@ -19,23 +19,12 @@ import {
   contextPath,
 } from "../shared/context.ts";
 import { responseBytes } from "./response-bytes.ts";
+import { sameOriginRequest } from "./access.ts";
 
 export interface ContextRouteOptions {
   repoRoot: string;
   outDir: string;
   saveAttachment: (bytes: Uint8Array, type: string) => Promise<string>;
-}
-export function contextRequestAllowed(request: Request, port: number): boolean {
-  const url = new URL(request.url);
-  const allowed = [`localhost:${port}`, `127.0.0.1:${port}`];
-  const host = request.headers.get("host");
-  const origin = request.headers.get("origin");
-  return (
-    url.protocol === "http:" &&
-    allowed.includes(url.host) &&
-    host === url.host &&
-    (!origin || origin === url.origin)
-  );
 }
 const headers = {
   "cache-control": "no-store",
@@ -101,7 +90,7 @@ export async function contextRoute(
   port: number,
 ): Promise<Response> {
   if (
-    !contextRequestAllowed(request, port) ||
+    !sameOriginRequest(request, port) ||
     request.headers.get("authorization") !== `Bearer ${token}`
   )
     return Response.json(

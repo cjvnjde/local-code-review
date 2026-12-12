@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { contextRequestAllowed, contextRoute } from "./context.ts";
+import { sameOriginRequest } from "./access.ts";
+import { contextRoute } from "./context.ts";
 import { saveAttachment } from "../review/attach.ts";
 import { CONTEXT_MAX_BYTES, CONTEXT_TEXT_MAX } from "../shared/context.ts";
 
@@ -53,7 +54,7 @@ test("token, host, and origin checks deny foreign access without CORS", async ()
     expect(response.headers.get("access-control-allow-origin")).toBeNull();
   }
   expect(
-    contextRequestAllowed(
+    sameOriginRequest(
       new Request("http://evil.test:7777/api/settings", {
         headers: { host: "evil.test:7777" },
       }),
@@ -61,7 +62,7 @@ test("token, host, and origin checks deny foreign access without CORS", async ()
     ),
   ).toBe(false);
   expect(
-    contextRequestAllowed(
+    sameOriginRequest(
       new Request("http://localhost:7777/api/settings", {
         headers: { host: "localhost:7777", origin: "http://localhost:7777" },
       }),

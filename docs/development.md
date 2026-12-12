@@ -105,6 +105,13 @@ Review-round snapshots and their independent verification records live beside th
 review output, not in agent task state. Snapshot limits and incomplete evidence are
 visible to the reviewer; an incomplete comparison cannot be verified.
 
+Every request, including the page route, must address the server by a loopback Host
+(`localhost:<port>` or `127.0.0.1:<port>`), and any browser Origin must be one of
+those two. This gate runs before routing in `src/server/access.ts`, so a page that
+rebinds its own name to 127.0.0.1 can neither read the diff nor queue agent work.
+Settings, themes, parser setup, attachments, review tools, and AI context also require
+the stricter same-origin form, where URL, Host, and Origin name the same loopback host.
+
 Every JSON mutation declares its byte cap. Settings/themes use 32 KiB; controls
 64 KiB; replies 4 MiB; annotations 16 MiB; notes/imports 32 MiB; submission batches
 64 MiB. Actual streamed bytes are counted even with a misleading Content-Length.

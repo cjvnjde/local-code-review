@@ -2,7 +2,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { ReviewRoundStore } from "../review/rounds.ts";
 import type { ServerOptions } from "./http.ts";
-import { contextRequestAllowed } from "./context.ts";
+import { sameOriginRequest } from "./access.ts";
 import { JSON_LIMITS } from "./request-schemas.ts";
 import {
   boundedArray,
@@ -54,7 +54,7 @@ export async function reviewToolsRoute(
   rounds: ReviewRoundStore,
   port: number,
 ): Promise<Response> {
-  if (!contextRequestAllowed(request, port))
+  if (!sameOriginRequest(request, port))
     return json({ error: "Access review tools from the review origin." }, 403);
   const accessibility = url.pathname === "/api/web/accessibility";
   const saveFindings = url.pathname === "/api/web/accessibility/notes";
